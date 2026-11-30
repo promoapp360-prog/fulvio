@@ -25,9 +25,13 @@
 - TypeScript e build superati; suite: 134/134 test superati, inclusi assegnazione
   automatica multi-operatore, pianificazione delle fasi, saldo pensione e
   controlli statici delle migrazioni.
-- Nessun flusso autenticato è stato eseguito in browser: per verificare admin,
-  inserimento reale e modifica dal vivo serve una sessione di test autorizzata.
-  Nessun pagamento o invio email reale eseguito.
+- Collaudo API autenticato in sviluppo con fixture sintetiche: assegnazione fra
+  operatori, fasi, competenze, conflitti operatore/risorsa/blocco, capienza,
+  chiusura pensione e idempotenza. Fixture eliminate e impronta dei dati
+  preesistenti invariata.
+- Nessuna schermata admin autenticata verificata visivamente nel browser:
+  serve una sessione admin autorizzata per il controllo desktop/mobile. Nessun
+  pagamento reale o invio email reale eseguito.
 
 ## Allineamento contabilità e pagamenti — 30/11/2026
 
