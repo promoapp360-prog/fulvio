@@ -204,12 +204,19 @@ const shiftsSchema = z.array(z.object({
 }).refine((s) => s.startTime < s.endTime, "l'orario di fine deve seguire l'inizio")
   .refine((s) => (!s.breakStart && !s.breakEnd) || (s.breakStart && s.breakEnd && s.breakStart < s.breakEnd), "pausa non valida")).max(30);
 
-r.get("/operators", requirePerm("agenda_view", "personale", "servizi"), h(async (_req, res) => {
+r.get("/operators", requirePerm("agenda_view", "personale", "servizi"), h(async (req, res) => {
   const [ops, links, shifts] = await Promise.all([
     db.select().from(operators).orderBy(asc(operators.sortOrder), asc(operators.id)),
     db.select().from(operatorServices), db.select().from(operatorShifts).orderBy(asc(operatorShifts.weekday), asc(operatorShifts.startTime)),
   ]);
-  res.json(ops.map((o) => ({ ...o, serviceIds: links.filter((l) => l.operatorId === o.id).map((l) => l.serviceId), shifts: shifts.filter((s) => s.operatorId === o.id) })));
+  res.json(ops.map((o) => {
+    const { hourlyRateCents: rate, ...publicOperator } = o;
+    return {
+      ...publicOperator, ...(req.user!.role === "admin" ? { hourlyRateCents: rate } : {}),
+      serviceIds: links.filter((l) => l.operatorId === o.id).map((l) => l.serviceId),
+      shifts: shifts.filter((s) => s.operatorId === o.id),
+    };
+  }));
 }));
 
 async function saveOperatorChildren(tx: any, opId: number, body: any) {
@@ -225,7 +232,14 @@ async function saveOperatorChildren(tx: any, opId: number, body: any) {
   }
 }
 
+function operatorResponse(operator: any, admin: boolean) {
+  if (admin) return operator;
+  const { hourlyRateCents: _hourlyRateCents, ...safe } = operator;
+  return safe;
+}
+
 r.post("/operators", requirePerm("personale"), h(async (req, res) => {
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "hourlyRateCents")) throw new HttpError(403, "La tariffa dell'operatore è riservata all'Admin.");
   const d = operatorSchema.parse(req.body);
   const o = await db.transaction(async (tx) => {
     const [row] = await tx.insert(operators).values(d).returning();
@@ -233,10 +247,11 @@ r.post("/operators", requirePerm("personale"), h(async (req, res) => {
     return row;
   });
   await audit(req, "create", "operator", o.id, d);
-  res.status(201).json(o);
+  res.status(201).json(operatorResponse(o, req.user!.role === "admin"));
 }));
 
 r.patch("/operators/:id", requirePerm("personale"), h(async (req, res) => {
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "hourlyRateCents")) throw new HttpError(403, "La tariffa dell'operatore è riservata all'Admin.");
   const oid = id(req.params.id);
   const d = operatorSchema.partial().parse(req.body);
   const o = await db.transaction(async (tx) => {
@@ -246,7 +261,7 @@ r.patch("/operators/:id", requirePerm("personale"), h(async (req, res) => {
     return row;
   });
   await audit(req, "update", "operator", oid, req.body);
-  res.json(o);
+  res.json(operatorResponse(o, req.user!.role === "admin"));
 }));
 
 r.use("/absences", crud({

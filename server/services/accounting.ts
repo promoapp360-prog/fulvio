@@ -36,6 +36,7 @@ export type FinanceFilter = {
   serviceId?: number;
   operatorId?: number;
   category?: string;
+  search?: string;
   paymentIds?: number[];
   selfserviceIds?: number[];
   channel?: "toelettatura" | "selfservice" | "shop" | "shop_online" | "shop_negozio" | "pensione" | "altro";
@@ -75,49 +76,98 @@ function allocateCents(cents: number, rows: { base: number; key: string }[]) {
   });
 }
 
+function searchPattern(value: string) {
+  return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
 /** Reconciled, Europe/Rome cash ledger for Dashboard, Payments and Statistics. */
 export async function getFinancialSummary(filter: FinanceFilter) {
   const from = romeToDate(filter.from, "00:00");
   const to = romeToDate(addDays(filter.to, 1), "00:00");
-  const paymentRows = await db.execute(sql`
-    with order_bases as (
+  const search = filter.search?.trim();
+  const pattern = search ? searchPattern(search) : undefined;
+  const paymentRowsPromise = db.execute(sql`
+    with eligible_payments as (
+      select p.id, p.kind, p.method, p.amount_cents, p.paid_at, p.created_at,
+        p.appointment_id, p.order_id, p.boarding_id, o.channel as order_channel,
+        a.operator_id, op.name as operator_name,
+        a.service_id as appointment_service_id
+      from payments p
+      left join orders o on o.id = p.order_id
+      left join appointments a on a.id = p.appointment_id
+      left join operators op on op.id = a.operator_id
+      left join users u on u.id = p.customer_id
+      where p.status = 'pagato'
+        and coalesce(p.paid_at, p.created_at) >= ${from}
+        and coalesce(p.paid_at, p.created_at) < ${to}
+        ${filter.paymentIds ? filter.paymentIds.length ? sql`and p.id in (${sql.join(filter.paymentIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
+        ${filter.method ? sql`and p.method = ${filter.method}` : sql``}
+        ${filter.channel === "toelettatura" ? sql`and p.appointment_id is not null` : sql``}
+        ${filter.channel === "shop" ? sql`and p.order_id is not null` : sql``}
+        ${filter.channel === "shop_online" ? sql`and o.channel = 'online'` : sql``}
+        ${filter.channel === "shop_negozio" ? sql`and o.channel = 'negozio'` : sql``}
+        ${filter.channel === "pensione" ? sql`and p.boarding_id is not null` : sql``}
+        ${filter.channel === "altro" ? sql`and p.appointment_id is null and p.order_id is null and p.boarding_id is null` : sql``}
+        ${filter.channel === "selfservice" ? sql`and false` : sql``}
+        ${pattern ? sql`and (
+          p.reason ilike ${pattern} escape '\\' or p.note ilike ${pattern} escape '\\'
+          or p.id::text ilike ${pattern} escape '\\'
+          or concat_ws(' ', u.first_name, u.last_name) ilike ${pattern} escape '\\'
+          or exists (select 1 from appointments ax join dogs dx on dx.id = ax.dog_id where ax.id = p.appointment_id and dx.name ilike ${pattern} escape '\\')
+          or exists (select 1 from boarding_requests bx join dogs dbx on dbx.id = bx.dog_id where bx.id = p.boarding_id and dbx.name ilike ${pattern} escape '\\')
+          or exists (select 1 from appointments ax join operators ox on ox.id = ax.operator_id where ax.id = p.appointment_id and ox.name ilike ${pattern} escape '\\')
+          or exists (select 1 from appointments ax join services sx on sx.id = ax.service_id where ax.id = p.appointment_id and sx.name ilike ${pattern} escape '\\')
+          or exists (select 1 from order_items ix where ix.order_id = p.order_id and (ix.name ilike ${pattern} escape '\\' or ix.category ilike ${pattern} escape '\\'))
+          or (p.order_id is null and p.boarding_id is null and p.appointment_id is null and 'Pagamento' ilike ${pattern} escape '\\')
+          or (p.boarding_id is not null and 'Pensione casalinga' ilike ${pattern} escape '\\')
+        )` : sql``}
+    ),
+    eligible_orders as (
+      select distinct order_id from eligible_payments where order_id is not null
+    ),
+    order_bases as (
       select oi.order_id,
         coalesce(nullif(trim(oi.category), ''), case when oi.item_type = 'service' then 'Toelettatura servita' else 'Shop' end) as category,
         oi.service_id,
         sum(greatest(0, oi.qty * oi.unit_price_cents - oi.line_discount_cents))::int as base_cents
       from order_items oi
+      join eligible_orders eo on eo.order_id = oi.order_id
       group by oi.order_id, coalesce(nullif(trim(oi.category), ''), case when oi.item_type = 'service' then 'Toelettatura servita' else 'Shop' end), oi.service_id
     )
     select p.id, p.kind, p.method, p.amount_cents,
       coalesce(p.paid_at, p.created_at) as booked_at,
-      p.appointment_id, p.order_id, p.boarding_id, o.channel as order_channel,
-      a.operator_id, op.name as operator_name,
-      coalesce(ob.service_id, a.service_id) as service_id,
+      p.appointment_id, p.order_id, p.boarding_id, p.order_channel,
+      p.operator_id, p.operator_name,
+      coalesce(ob.service_id, p.appointment_service_id) as service_id,
       s.name as service_name,
       ob.category as order_category,
       coalesce(ob.base_cents, 0)::int as category_base_cents,
       coalesce(sum(ob.base_cents) over (partition by p.id), 0)::int as total_order_base_cents
-    from payments p
-    left join appointments a on a.id = p.appointment_id
-    left join operators op on op.id = a.operator_id
-    left join orders o on o.id = p.order_id
+    from eligible_payments p
     left join order_bases ob on ob.order_id = p.order_id
-    left join services s on s.id = coalesce(ob.service_id, a.service_id)
-    where p.status = 'pagato'
-      and coalesce(p.paid_at, p.created_at) >= ${from}
-      and coalesce(p.paid_at, p.created_at) < ${to}
-      ${filter.paymentIds ? filter.paymentIds.length ? sql`and p.id in (${sql.join(filter.paymentIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
-      ${filter.method ? sql`and p.method = ${filter.method}` : sql``}
-      ${filter.channel === "toelettatura" ? sql`and p.appointment_id is not null` : sql``}
-      ${filter.channel === "shop" ? sql`and p.order_id is not null` : sql``}
-      ${filter.channel === "shop_online" ? sql`and o.channel = 'online'` : sql``}
-      ${filter.channel === "shop_negozio" ? sql`and o.channel = 'negozio'` : sql``}
-      ${filter.channel === "pensione" ? sql`and p.boarding_id is not null` : sql``}
-      ${filter.channel === "altro" ? sql`and p.appointment_id is null and p.order_id is null and p.boarding_id is null` : sql``}
-      ${filter.channel === "selfservice" ? sql`and false` : sql``}
+    left join services s on s.id = coalesce(ob.service_id, p.appointment_service_id)
     order by p.id, ob.category, ob.service_id
   `);
 
+  const selfserviceRowsPromise = filter.channel && filter.channel !== "selfservice"
+    ? Promise.resolve([] as any[])
+    : db.execute(sql`
+        select income_date::text as day, method, sum(amount_cents)::int as cents, count(*)::int as n
+        from selfservice_incomes
+        where income_date between ${filter.from} and ${filter.to}
+          ${filter.method ? sql`and method = ${filter.method}` : sql``}
+          ${filter.selfserviceIds ? filter.selfserviceIds.length ? sql`and id in (${sql.join(filter.selfserviceIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
+          ${search ? sql`and (station ilike ${pattern!} escape '\\' or coalesce(category, '') ilike ${pattern!} escape '\\' or coalesce(note, '') ilike ${pattern!} escape '\\' or id::text ilike ${pattern!} escape '\\' or ('selfservice-' || id::text) ilike ${pattern!} escape '\\')` : sql``}
+        group by income_date, method order by income_date, method
+      `).then((result) => result.rows as any[]);
+  const shouldCountSelfservice = !((filter.channel && filter.channel !== "selfservice") || filter.serviceId || filter.operatorId || (filter.category && filter.category !== "Self-service"));
+  const selfserviceCountPromise = shouldCountSelfservice ? db.execute(sql`
+    select count(*)::int as n from selfservice_incomes where income_date between ${filter.from} and ${filter.to}
+    ${filter.method ? sql`and method = ${filter.method}` : sql``}
+    ${filter.selfserviceIds ? filter.selfserviceIds.length ? sql`and id in (${sql.join(filter.selfserviceIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
+    ${search ? sql`and (station ilike ${pattern!} escape '\\' or coalesce(category, '') ilike ${pattern!} escape '\\' or coalesce(note, '') ilike ${pattern!} escape '\\' or id::text ilike ${pattern!} escape '\\' or ('selfservice-' || id::text) ilike ${pattern!} escape '\\')` : sql``}
+  `).then((result) => result.rows as any[]) : Promise.resolve([] as any[]);
+  const [paymentRows, selfserviceRows, ssCountRows] = await Promise.all([paymentRowsPromise, selfserviceRowsPromise, selfserviceCountPromise]);
   const paymentLines: LedgerLine[] = [];
   const grouped = new Map<number, any[]>();
   for (const row of paymentRows.rows as any[]) {
@@ -157,16 +207,6 @@ export async function getFinancialSummary(filter: FinanceFilter) {
     });
   }
 
-  const selfserviceRows = filter.channel && filter.channel !== "selfservice"
-    ? []
-    : (await db.execute(sql`
-        select income_date::text as day, method, sum(amount_cents)::int as cents, count(*)::int as n
-        from selfservice_incomes
-        where income_date between ${filter.from} and ${filter.to}
-          ${filter.method ? sql`and method = ${filter.method}` : sql``}
-          ${filter.selfserviceIds ? filter.selfserviceIds.length ? sql`and id in (${sql.join(filter.selfserviceIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
-        group by income_date, method order by income_date, method
-      `)).rows as any[];
   const ledger: LedgerLine[] = [...paymentLines];
   for (const row of selfserviceRows) {
     ledger.push({ date: String(row.day).slice(0, 10), method: row.method, cents: Number(row.cents), source: "selfservice", category: "Self-service" });
@@ -211,12 +251,6 @@ export async function getFinancialSummary(filter: FinanceFilter) {
   const categoryAmount = (name: string) => revenueByCategory.get(name) || 0;
   const depositsCents = filteredLedger.filter((row) => row.source === "payment" && row.kind === "acconto").reduce((sum, row) => sum + row.cents, 0);
   const refundsCents = -filteredLedger.filter((row) => row.source === "payment" && row.kind === "rimborso").reduce((sum, row) => sum + row.cents, 0);
-  const ssCountRows = (filter.channel && filter.channel !== "selfservice") || filter.serviceId || filter.operatorId || (filter.category && filter.category !== "Self-service") ? [] : (await db.execute(sql`
-    select count(*)::int as n from selfservice_incomes where income_date between ${filter.from} and ${filter.to}
-    ${filter.method ? sql`and method = ${filter.method}` : sql``}
-    ${filter.selfserviceIds ? filter.selfserviceIds.length ? sql`and id in (${sql.join(filter.selfserviceIds.map((id) => sql`${id}`), sql`, `)})` : sql`and false` : sql``}
-  `)).rows as any[];
-
   return {
     totalReceivedCents,
     grossPaymentsCents: totalReceivedCents - selfserviceCents,

@@ -11,8 +11,11 @@ test("Push: assenza, coppia incompleta o chiavi invalide non abilitano il serviz
   }
 });
 test("Push: la chiave privata deve corrispondere esattamente a quella pubblica", () => {
-  // Chiavi effimere soltanto di test; non sono configurazione dell'app.
-  const a = createECDH("prime256v1"), b = createECDH("prime256v1"); a.generateKeys(); b.generateKeys();
+  // Coppie sintetiche deterministiche; non sono configurazione dell'app.
+  const privateA = Buffer.alloc(32), privateB = Buffer.alloc(32);
+  privateA[0] = 1; privateB[0] = 2;
+  const a = createECDH("prime256v1"), b = createECDH("prime256v1");
+  a.setPrivateKey(privateA); b.setPrivateKey(privateB);
   const valid = { VAPID_PUBLIC_KEY: a.getPublicKey().toString("base64url"), VAPID_PRIVATE_KEY: a.getPrivateKey().toString("base64url") };
   assert.equal(validateVapid(valid).configured, true);
   assert.equal(validateVapid({ ...valid, VAPID_PRIVATE_KEY: b.getPrivateKey().toString("base64url") }).configured, false);

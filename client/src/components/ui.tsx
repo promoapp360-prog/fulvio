@@ -93,7 +93,7 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
       <div role="dialog" aria-modal="true" aria-label={title} className={`max-h-[92vh] w-full overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl ${wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}>
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-lg font-bold">{title}</h2>
-          <button className="btn-ghost btn-sm" onClick={onClose} aria-label="Chiudi"><X size={18} /></button>
+          <button className="btn-ghost min-h-11 min-w-11" onClick={onClose} aria-label="Chiudi"><X size={18} /></button>
         </div>
         {children}
       </div>

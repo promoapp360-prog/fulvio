@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, Search } from "lucide-react";
 import { PageTitle, Spinner, Empty, Modal, Field, MoneyInput, ErrorBox, Tabs, useToast } from "@/components/ui";
@@ -24,13 +24,16 @@ export function Payments() {
   const [status, setStatus] = useState("");
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [selling, setSelling] = useState(false);
   const [tab, setTab] = useState("movimenti");
   const { data: out } = useQuery<any>({ queryKey: ["outstanding"], queryFn: () => get("/api/admin/outstanding"), enabled: tab === "dacassare" });
   const [adding, setAdding] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
   const qs = `from=${from}&to=${to}${method ? `&method=${method}` : ""}${channel ? `&channel=${channel}` : ""}${status ? `&status=${status}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
-  const { data, isLoading } = useQuery<any>({ queryKey: ["payments", qs], queryFn: () => get(`/api/admin/payments?${qs}`) });
+  useEffect(() => setPage(1), [qs]);
+  const { data, isLoading } = useQuery<any>({ queryKey: ["payments", qs, page], queryFn: () => get(`/api/admin/payments?${qs}&page=${page}&pageSize=${pageSize}`) });
   const { data: custom } = useQuery<any>({ queryKey: ["pay-methods"], queryFn: () => get("/api/admin/payment-methods") });
   const { data: settings } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings") });
   const save = async () => {
@@ -103,6 +106,14 @@ export function Payments() {
                 ))}</tbody></table>
             </div>
           )}
+          {data.pagination && data.pagination.totalRows > 0 && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">
+            <span>Movimenti {((page - 1) * pageSize) + 1}–{Math.min(page * pageSize, data.pagination.totalRows)} di {data.pagination.totalRows}</span>
+            <div className="flex gap-2">
+              <button className="btn-outline btn-sm" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Precedente</button>
+              <span className="self-center">Pagina {page} di {data.pagination.totalPages}</span>
+              <button className="btn-outline btn-sm" disabled={page >= data.pagination.totalPages} onClick={() => setPage((current) => current + 1)}>Successiva</button>
+            </div>
+          </div>}
         </>
       )}
       <Modal open={!!adding} onClose={() => setAdding(null)} title="Registra incasso in negozio">

@@ -83,7 +83,41 @@ record creati, confrontando l'impronta dei dati preesistenti prima/dopo.
 Non eseguirlo in produzione. Non vengono effettuati bonifici, pagamenti Stripe
 o invii email/push reali.
 
-Le migrazioni nuove sono `0016` e `0017`, additive per i dati esistenti.
+`NODE_ENV=development pnpm --filter @workspace/dogs-planet exec tsx tests/stripe-webhook.integration.ts`
+simula acconto, saldo e rimborsi ripetuti su record sintetici; verifica Agenda,
+Dashboard, Pagamenti e Statistiche e rimuove le fixture. `pnpm test` include
+anche la richiesta Checkout con `fetch` simulato e la verifica della firma,
+senza contattare Stripe.
+
+## Pagamenti con storico lungo
+
+La lista filtra e ordina i movimenti in SQL e mostra 50 righe per pagina
+(massimo 100). Il conteggio e i totali contabili usano tutti i movimenti che
+corrispondono ai filtri, non soltanto quelli visibili; il CSV, Excel e PDF
+esportano l'intero risultato filtrato e ignorano la pagina corrente.
+Il riepilogo contabile seleziona prima i pagamenti del periodo e poi aggrega le
+righe ordine soltanto per gli ordini coinvolti, mantenendo la ripartizione
+proporzionale per categoria e servizio.
+
+Misurazione sul database di sviluppo con 2.500 pagamenti sintetici distribuiti
+su 15 anni; il totale di 2.507 comprende anche 7 fixture dell'integrazione:
+
+| Misura | Prima | Dopo |
+| --- | ---: | ---: |
+| Righe incluse nel risultato | 2.507 | 50 mostrate su 2.507 |
+| Payload JSON della lista | circa 1,41 MB | circa 28,4 KB |
+| Tempo richiesta lista | 279–402 ms (due prove) | 163–445 ms (mediana di tre prove per ciascuna esecuzione) |
+| RSS server prima → dopo la prova | 554 → 557 MiB | 506 → 620 MiB nell'ultima esecuzione |
+
+La ricerca sintetica ha restituito 50 righe su 2.500 corrispondenze in 232–301 ms;
+il CSV ha mantenuto tutte le 2.507 righe. Il payload della pagina è diminuito di
+circa il 98%. I tempi e l'RSS sono variati tra esecuzioni: la memoria riportata
+è l'RSS del processo prima e dopo la misura, non un confronto tra processi
+equivalenti. Non si dichiara quindi una riduzione stabile dei tempi o della
+memoria. I totali globali continuano volutamente a elaborare l'intero insieme
+filtrato, indipendentemente dalla pagina.
+
+Le migrazioni nuove sono `0016`, `0017` e `0018`, additive per i dati esistenti.
 Nessun export locale completo del database viene creato: per lo sviluppo si
 utilizzano i checkpoint Replit. Nessuna modifica al database di produzione o
 pubblicazione è stata eseguita durante questo intervento.

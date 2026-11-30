@@ -1,6 +1,8 @@
 // Development only. Disposable fixtures, no live payment/provider/email operation.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../server/db";
 import { hashPassword } from "../server/auth";
@@ -34,6 +36,18 @@ async function call(path: string, method = "GET", body?: unknown, cookie = admin
   const text = await response.text();
   let data: any; try { data = JSON.parse(text); } catch { data = text; }
   return { status: response.status, data, headers: response.headers };
+}
+function serverRssKb() {
+  const processes = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+  const pids = processes.split("\n").map((line) => {
+    const match = line.trim().match(/^(\d+)\s+(.*)$/);
+    return match && match[2].includes("server/index.ts") && match[2].includes("node") ? Number(match[1]) : null;
+  }).filter((value): value is number => value !== null);
+  const rssValues = pids.map((pid) => {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    return Number(status.match(/^VmRSS:\s+(\d+)\s+kB/m)?.[1] || 0);
+  });
+  return rssValues.length ? Math.max(...rssValues) : null;
 }
 async function login(email: string) {
   const result = await call("auth/login", "POST", { login: email, password }, "");
@@ -113,6 +127,10 @@ try {
   const saleFinance = await getFinancialSummary({ from: today, to: today, paymentIds: (await db.select().from(t.payments).where(eq(t.payments.orderId, orderIds[0]))).map((p) => p.id), selfserviceIds: [] });
   assert.equal(saleFinance.revenue.grooming, 4500);
   assert.equal(saleFinance.revenue.shop, 1900);
+  const shopCategoryPayments = await call(`admin/payments?${dateQuery}&category=Shop`);
+  assert.equal(shopCategoryPayments.status, 200);
+  assert.equal(shopCategoryPayments.data.totalCents, 1900, "La categoria mantiene la quota corretta senza duplicare le righe ordine");
+  assert.ok(shopCategoryPayments.data.rows.some((row: any) => row.orderId === orderIds[0]));
   const invalidSale = await call("admin/orders/counter-sale", "POST", { ...mixedSale, requestKey: crypto.randomUUID(), lines: [{ itemType: "product", productId, qty: 50, category: "Shop" }] });
   assert.equal(invalidSale.status, 409);
   assert.equal((await db.select().from(t.products).where(eq(t.products.id, productId)))[0].stock, 8, "Transazione rifiutata senza scarico parziale");
@@ -123,6 +141,63 @@ try {
   const monthStats = await call(`admin/stats?${monthQuery}`), monthPays = await call(`admin/payments?${monthQuery}`), dash = await call("admin/dashboard");
   assert.equal(monthStats.data.cashSummary.totalReceivedCents, monthPays.data.totalCents);
   assert.equal(dash.data.counts.month_cents, monthPays.data.totalCents);
+  const syntheticCount = 2500;
+  const syntheticPayments = Array.from({ length: syntheticCount }, (_, index) => {
+    const paidAt = new Date(Date.UTC(2010 + (index % 15), index % 12, 1 + (index % 27), 12));
+    return { customerId: userIds[1], kind: "totale" as const, method: "contanti" as const, amountCents: 123, status: "pagato" as const, paidAt, createdAt: paidAt, note: `benchmark-${run}` };
+  });
+  await db.insert(t.payments).values(syntheticPayments);
+  const warmup = await call(`admin/payments?from=2000-01-01&to=${today}&page=1&pageSize=50`);
+  assert.equal(warmup.status, 200);
+  const beforeRssKb = serverRssKb();
+  const benchmarkTimes: number[] = [];
+  let benchmark: any;
+  for (let sample = 0; sample < 3; sample++) {
+    const started = performance.now();
+    benchmark = await call(`admin/payments?from=2000-01-01&to=${today}&page=1&pageSize=50`);
+    benchmarkTimes.push(performance.now() - started);
+  }
+  const benchmarkMs = benchmarkTimes.sort((a, b) => a - b)[1];
+  const afterRssKb = serverRssKb();
+  assert.equal(benchmark.status, 200, JSON.stringify(benchmark.data).slice(0, 500));
+  assert.equal(benchmark.data.rows.length, 50, "La pagina contiene solo i movimenti richiesti");
+  assert.ok(benchmark.data.pagination.totalRows >= syntheticCount, "Il conteggio include tutti i movimenti sintetici");
+  const secondPage = await call(`admin/payments?from=2000-01-01&to=${today}&page=2&pageSize=50`);
+  assert.equal(secondPage.status, 200);
+  assert.equal(secondPage.data.totalCents, benchmark.data.totalCents, "Il totale contabile resta globale tra le pagine");
+  assert.equal(secondPage.data.pagination.totalRows, benchmark.data.pagination.totalRows);
+  assert.equal(secondPage.data.rows.length, 50);
+  assert.equal(secondPage.data.rows.filter((row: any) => benchmark.data.rows.some((first: any) => first.id === row.id)).length, 0, "Le pagine non duplicano movimenti");
+  const filteredTimes: number[] = [];
+  let filteredBenchmark: any;
+  for (let sample = 0; sample < 3; sample++) {
+    const started = performance.now();
+    filteredBenchmark = await call(`admin/payments?from=2000-01-01&to=${today}&q=benchmark-${run}&page=1&pageSize=50`);
+    filteredTimes.push(performance.now() - started);
+  }
+  const filteredBenchmarkMs = filteredTimes.sort((a, b) => a - b)[1];
+  assert.equal(filteredBenchmark.data.pagination.totalRows, syntheticCount, "Il filtro ricerca trova tutti e soli i movimenti sintetici");
+  assert.equal(filteredBenchmark.data.totalCents, syntheticCount * 123, "I totali del filtro restano globali, non limitati alla pagina");
+  const csvExport = await call(`admin/payments?from=2000-01-01&to=${today}&page=1&pageSize=50&format=csv`);
+  assert.equal(csvExport.status, 200);
+  assert.equal(String(csvExport.data).split(/\r?\n/).length - 1, benchmark.data.pagination.totalRows, "L'esportazione ignora la paginazione e include tutti i movimenti");
+  console.log(JSON.stringify({
+    accountingBenchmark: "after",
+    syntheticPayments: syntheticCount,
+    returnedRows: benchmark.data.rows.length,
+    totalRows: benchmark.data.pagination.totalRows,
+    responseBytes: Buffer.byteLength(JSON.stringify(benchmark.data)),
+    elapsedMs: Number(benchmarkMs.toFixed(1)),
+    timedSamples: 3,
+    serverRssBeforeKb: beforeRssKb,
+    serverRssAfterKb: afterRssKb,
+    filteredRows: filteredBenchmark.data.rows.length,
+    filteredTotalRows: filteredBenchmark.data.pagination.totalRows,
+    filteredElapsedMs: Number(filteredBenchmarkMs.toFixed(1)),
+    filteredTimedSamples: 3,
+    filteredResponseBytes: Buffer.byteLength(JSON.stringify(filteredBenchmark.data)),
+    exportRows: String(csvExport.data).split(/\r?\n/).length - 1,
+  }));
   const pendingSale = await call("admin/orders/counter-sale", "POST", {
     customerId: userIds[1], requestKey: crypto.randomUUID(), method: "bonifico",
     lines: [{ itemType: "product", productId, qty: 1, unitPriceCents: 1000, category: "Shop" }],

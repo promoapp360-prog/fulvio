@@ -7,6 +7,7 @@ import { and, asc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   pages, faqs, services, serviceCategories, serviceVariants, serviceSupplements, servicePricingRules, operators, operatorServices, operatorShifts, products, promotions, dogs, dogCustomFields, cookieChoices,
+  privacyContacts, privacyContactHistory, customerConsents,
 } from "../../shared/schema";
 import { publicSettings } from "../services/settings";
 import { getOneSignalBrowserConfig } from "../services/onesignal";
@@ -55,6 +56,87 @@ r.post("/cookie-choices",rateLimit({windowMs:60*60_000,limit:60,standardHeaders:
   const effective={...input,analytics:input.action!=="reject"&&config.analytics&&input.analytics,marketing:input.action!=="reject"&&config.marketing&&input.marketing,externalContent:input.action!=="reject"&&input.externalContent};
   const [record]=await db.insert(cookieChoices).values(effective).returning({date:cookieChoices.createdAt});
   res.status(201).json({...effective,date:record.date.toISOString(),necessary:true});
+}));
+
+const privacyLinkLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false });
+function privacyTokenHash(token: string) { return crypto.createHash("sha256").update(token).digest("hex"); }
+async function currentPrivacyVersion() {
+  const [policy] = await db.select().from(pages).where(and(eq(pages.slug, "privacy-policy"), eq(pages.published, true)));
+  if (!policy) throw new HttpError(503, "Informativa privacy non disponibile.");
+  return crypto.createHash("sha256").update(JSON.stringify(policy)).digest("hex").slice(0, 20);
+}
+function validPrivacyToken(token: string) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new HttpError(404, "Link non valido o revocato.");
+  return privacyTokenHash(token);
+}
+
+r.get("/privacy-consent/:token", privacyLinkLimiter, h(async (req, res) => {
+  const tokenHash = validPrivacyToken(req.params.token);
+  const [contact] = await db.select({
+    privacyStatus: privacyContacts.privacyStatus, privacyVersion: privacyContacts.privacyVersion,
+    privacySeenAt: privacyContacts.privacySeenAt, marketingStatus: privacyContacts.marketingStatus,
+  }).from(privacyContacts).where(eq(privacyContacts.shareTokenHash, tokenHash));
+  if (!contact) throw new HttpError(404, "Link non valido o revocato.");
+  const version = await currentPrivacyVersion();
+  res.set("Cache-Control", "no-store").json({
+    valid: true, version, policyUrl: "/privacy-policy",
+    privacySeenAt: contact.privacySeenAt, marketingStatus: contact.marketingStatus,
+  });
+}));
+
+r.post("/privacy-consent/:token", privacyLinkLimiter, h(async (req, res) => {
+  const tokenHash = validPrivacyToken(req.params.token);
+  const input = z.object({ privacyAcknowledged: z.literal(true), marketingConsent: z.boolean().default(false) }).parse(req.body);
+  const version = await currentPrivacyVersion();
+  const result = await db.transaction(async (tx) => {
+    const [contact] = await tx.select().from(privacyContacts).where(eq(privacyContacts.shareTokenHash, tokenHash)).for("update");
+    if (!contact) throw new HttpError(404, "Link non valido o revocato.");
+    const now = new Date();
+    const proof = `presa_visione_link:${version}:${tokenHash.slice(0, 12)}`;
+    const [updated] = await tx.update(privacyContacts).set({
+      privacyStatus: "presa_visione", privacyVersion: version, privacySeenAt: now, updatedAt: now,
+      ...(input.marketingConsent && !contact.consentMarketing ? {
+        consentMarketing: true, marketingStatus: "concesso", marketingConsentAt: now,
+        consentProof: `consenso_marketing_link:${version}:${tokenHash.slice(0, 12)}`, revokedAt: null,
+      } : {}),
+    }).where(eq(privacyContacts.id, contact.id)).returning();
+    await tx.insert(privacyContactHistory).values({
+      contactId: contact.id, actorId: null,
+      changes: { type: "presa_visione_informativa", version, marketingOptIn: input.marketingConsent && !contact.consentMarketing, proof, ip: req.ip, userAgent: req.get("user-agent")?.slice(0, 255) || null },
+    });
+    if (input.marketingConsent && !contact.consentMarketing) {
+      await tx.insert(customerConsents).values({
+        privacyContactId: contact.id, userId: contact.linkedUserId, kind: "marketing", granted: true,
+        policyVersion: version, source: "privacy_link", proof: `checkbox_marketing:${tokenHash.slice(0, 12)}`,
+        ip: (req.ip || "").slice(0, 64), userAgent: req.get("user-agent")?.slice(0, 255) || null,
+      });
+    }
+    return { privacySeenAt: updated.privacySeenAt, marketingStatus: updated.marketingStatus };
+  });
+  res.set("Cache-Control", "no-store").json({ ok: true, version, ...result });
+}));
+
+r.post("/privacy-consent/:token/revoke-marketing", privacyLinkLimiter, h(async (req, res) => {
+  const tokenHash = validPrivacyToken(req.params.token);
+  const result = await db.transaction(async (tx) => {
+    const [contact] = await tx.select().from(privacyContacts).where(eq(privacyContacts.shareTokenHash, tokenHash)).for("update");
+    if (!contact) throw new HttpError(404, "Link non valido o revocato.");
+    const now = new Date();
+    await tx.update(privacyContacts).set({
+      consentMarketing: false, marketingStatus: "revocato", revokedAt: now, updatedAt: now,
+    }).where(eq(privacyContacts.id, contact.id));
+    await tx.insert(customerConsents).values({
+      privacyContactId: contact.id, userId: contact.linkedUserId, kind: "marketing", granted: false,
+      policyVersion: contact.privacyVersion, source: "privacy_link_revoca",
+      proof: `revoca_esplicita_link:${tokenHash.slice(0, 12)}`,
+      ip: (req.ip || "").slice(0, 64), userAgent: req.get("user-agent")?.slice(0, 255) || null,
+    });
+    await tx.insert(privacyContactHistory).values({
+      contactId: contact.id, actorId: null, changes: { type: "revoca_marketing", at: now, ip: req.ip, userAgent: req.get("user-agent")?.slice(0, 255) || null },
+    });
+    return { marketingStatus: "revocato" };
+  });
+  res.set("Cache-Control", "no-store").json({ ok: true, ...result });
 }));
 
 r.get("/pages/:slug", h(async (req, res) => {

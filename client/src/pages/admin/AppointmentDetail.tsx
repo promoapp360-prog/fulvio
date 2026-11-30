@@ -22,13 +22,25 @@ export function useAdminOperators() {
   return useQuery<any[]>({ queryKey: ["admin-operators"], queryFn: () => get("/api/admin/operators"), staleTime: 5 * 60_000 });
 }
 
+export function useAdminResources() {
+  return useQuery<any[]>({
+    queryKey: ["admin-resources"],
+    queryFn: async () => {
+      const response = await get<any>("/api/admin/resources");
+      if (Array.isArray(response)) return response;
+      if (Array.isArray(response?.rows)) return response.rows;
+      throw new Error("Formato delle postazioni non valido");
+    },
+  });
+}
+
 export default function AppointmentDetail({ id, onClose }: { id: number | null; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: me } = useMe();
   const { data: ops } = useAdminOperators();
   const { data: services } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services") });
-  const { data: resources } = useQuery<any[]>({ queryKey: ["admin-resources"], queryFn: () => get("/api/admin/resources") });
+  const { data: resources } = useAdminResources();
   const { data: a, isLoading, error: loadError } = useQuery<any>({ queryKey: ["admin-app", id], queryFn: () => get(`/api/admin/appointments/${id}`), enabled: !!id, refetchOnMount: "always", refetchOnWindowFocus: false });
   const [f, setF] = useState<any>({});
   const timingSection = useRef<HTMLDivElement>(null);
@@ -136,7 +148,7 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
           <section className="rounded-2xl border border-slate-200 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div><h3 className="font-bold text-brand-navy">Fasi di lavorazione</h3><p className="text-xs text-slate-600">Ordine sequenziale: la fine di una fase è l’inizio della successiva. Competenze, turni e postazioni sono verificati prima del salvataggio.</p></div>
-              {canEdit && !["completata", "annullata", "rifiutata", "assente"].includes(a.status) && <button className="btn-outline btn-sm" onClick={() => setStepsDraft([...stepsDraft, { serviceId: String(a.serviceId), operatorId: "", resourceId: "", durationMin: String(services?.find((x) => x.id === a.serviceId)?.durationMin || 30), priceCents: null }])}>Aggiungi fase</button>}
+              {canEdit && !["completata", "annullata", "rifiutata", "assente"].includes(a.status) && <button className="btn-outline min-h-11" onClick={() => setStepsDraft([...stepsDraft, { serviceId: String(a.serviceId), operatorId: "", resourceId: "", durationMin: String(services?.find((x) => x.id === a.serviceId)?.durationMin || 30), priceCents: null }])}>Aggiungi fase</button>}
             </div>
             <div className="space-y-3">
               {stepsDraft.map((step, index) => {

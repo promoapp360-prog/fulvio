@@ -1,9 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, lt, lte, sql, ilike, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, lte, sql, ilike, or } from "drizzle-orm";
 import { db } from "../../db";
 import { payments, appointments, selfserviceIncomes, loyaltyCards, loyaltyTransactions, loyaltyRewards, users, orders, privacyContacts } from "../../../shared/schema";
-import { requirePerm, requireAdmin } from "../../auth";
+import { requirePerm, requireAdmin, requireNonOperator } from "../../auth";
 import { crud } from "../../crud";
 import { audit } from "../../services/audit";
 import { ensureCard, adjust, redeem, reverseFor, extendExpiry, upcomingExpiries } from "../../services/loyalty";
@@ -26,7 +26,7 @@ const r = Router();
 r.use(membershipRoutes);
 
 // ---------- pagamenti ----------
-r.get("/payments/:id/receipt", requirePerm("incassi"), h(async (req, res) => {
+r.get("/payments/:id/receipt", requirePerm("incassi"), requireNonOperator, h(async (req, res) => {
   const [payment] = await db.select().from(payments).where(eq(payments.id, id(req.params.id)));
   if (!payment) throw new HttpError(404, "Pagamento non trovato.");
   await sendTransferReceipt(payment, res);
@@ -42,19 +42,83 @@ r.post("/payments/:id/review-transfer", requireAdmin, h(async (req, res) => {
   }
   res.json(safePayment(outcome.payment));
 }));
-r.get("/payments", requirePerm("incassi"), h(async (req, res) => {
+r.get("/payments", requirePerm("incassi"), requireNonOperator, h(async (req, res) => {
   const q = z.object({ from: zDay, to: zDay, method: z.string().optional(), status: z.string().optional(), category: z.string().max(80).optional(), q: z.string().max(120).optional(), channel: z.enum(["toelettatura", "shop", "pensione", "altro", "selfservice"]).optional() }).parse(req.query);
   const from = romeToDate(q.from, "00:00"), to = romeToDate(addDays(q.to, 1), "00:00");
-  const where = and(
-    sql`coalesce(${payments.paidAt}, ${payments.createdAt}) >= ${from}`, sql`coalesce(${payments.paidAt}, ${payments.createdAt}) < ${to}`,
-    q.method ? eq(payments.method, q.method) : undefined, q.status ? eq(payments.status, q.status) : undefined,
-    q.channel === "selfservice" ? sql`false` : q.channel === "toelettatura" ? sql`${payments.appointmentId} is not null` : q.channel === "shop" ? sql`${payments.orderId} is not null` : q.channel === "pensione" ? sql`${payments.boardingId} is not null`
-      : q.channel === "altro" ? sql`${payments.appointmentId} is null and ${payments.orderId} is null and ${payments.boardingId} is null` : undefined,
-  );
-  const rows = await db.select({ p: payments, customer: sql<string>`${users.firstName} || ' ' || ${users.lastName}` })
-    .from(payments).leftJoin(users, eq(users.id, payments.customerId)).where(where).orderBy(desc(payments.createdAt));
-  const paymentIds = rows.map(({ p }) => p.id);
-  const details = paymentIds.length ? (await db.execute(sql`
+  const { page, pageSize, offset } = paging(req);
+  const format = req.query.format;
+  const exporting = format === "csv" || format === "xlsx" || format === "pdf";
+  const search = q.q?.trim();
+  const pattern = search ? `%${search.replace(/[\\%_]/g, "\\$&")}%` : undefined;
+  const paymentWhere = sql`
+    coalesce(p.paid_at, p.created_at) >= ${from} and coalesce(p.paid_at, p.created_at) < ${to}
+    ${q.method ? sql`and p.method = ${q.method}` : sql``}
+    ${q.status ? sql`and p.status = ${q.status}` : sql``}
+    ${q.channel === "selfservice" ? sql`and false` : q.channel === "toelettatura" ? sql`and p.appointment_id is not null` : q.channel === "shop" ? sql`and p.order_id is not null` : q.channel === "pensione" ? sql`and p.boarding_id is not null`
+      : q.channel === "altro" ? sql`and p.appointment_id is null and p.order_id is null and p.boarding_id is null` : sql``}
+    ${q.category ? q.category === "Self-service" ? sql`and false` : sql`and (
+      (p.order_id is not null and exists (
+        select 1 from order_items oi
+        where oi.order_id = p.order_id
+          and coalesce(nullif(trim(oi.category), ''), case when oi.item_type = 'service' then 'Toelettatura servita' else 'Shop' end) = ${q.category}
+      )) or (p.order_id is not null and not exists (select 1 from order_items empty_item where empty_item.order_id = p.order_id) and ${q.category} = 'Shop')
+        or (p.order_id is null and case when p.appointment_id is not null then 'Toelettatura servita'
+        when p.boarding_id is not null then 'Pensione' else 'Altro' end = ${q.category})
+    )` : sql``}
+    ${pattern ? sql`and (
+      p.reason ilike ${pattern} escape '\\' or p.note ilike ${pattern} escape '\\'
+      or p.id::text ilike ${pattern} escape '\\'
+      or concat_ws(' ', u.first_name, u.last_name) ilike ${pattern} escape '\\'
+      or exists (select 1 from appointments ax join dogs dx on dx.id = ax.dog_id where ax.id = p.appointment_id and dx.name ilike ${pattern} escape '\\')
+      or exists (select 1 from boarding_requests bx join dogs dbx on dbx.id = bx.dog_id where bx.id = p.boarding_id and dbx.name ilike ${pattern} escape '\\')
+      or exists (select 1 from appointments ax join operators ox on ox.id = ax.operator_id where ax.id = p.appointment_id and ox.name ilike ${pattern} escape '\\')
+      or exists (select 1 from appointments ax join services sx on sx.id = ax.service_id where ax.id = p.appointment_id and sx.name ilike ${pattern} escape '\\')
+      or exists (select 1 from order_items ix where ix.order_id = p.order_id and (ix.name ilike ${pattern} escape '\\' or ix.category ilike ${pattern} escape '\\'))
+    )` : sql``}
+  `;
+  const includeSelfservice = (!q.channel || q.channel === "selfservice") && (!q.status || q.status === "pagato")
+    && (!q.category || q.category === "Self-service");
+  const selfserviceWhere = sql`
+    income_date between ${q.from} and ${q.to}
+    ${q.method ? sql`and method = ${q.method}` : sql``}
+    ${includeSelfservice ? sql`` : sql`and false`}
+    ${pattern ? sql`and (station ilike ${pattern} escape '\\' or coalesce(category, '') ilike ${pattern} escape '\\' or coalesce(note, '') ilike ${pattern} escape '\\' or id::text ilike ${pattern} escape '\\' or ('selfservice-' || id::text) ilike ${pattern} escape '\\')` : sql``}
+  `;
+  const matching = sql`
+    select p.id, 'payment'::text as source, coalesce(p.paid_at, p.created_at) as sort_at, p.created_at as sort_created_at, p.order_id,
+      case when p.method = 'bonifico' and p.status = 'in_attesa' then p.amount_cents else 0 end as pending_cents
+    from payments p left join users u on u.id = p.customer_id
+    where ${paymentWhere}
+    union all
+    select si.id, 'selfservice'::text as source, (si.income_date + time '12:00') at time zone 'Europe/Rome' as sort_at,
+      si.created_at as sort_created_at, null::integer as order_id, 0 as pending_cents
+    from selfservice_incomes si where ${selfserviceWhere}
+  `;
+  const selection = await db.execute(sql`
+    with matching as (${matching})
+    select count(*) over()::int as total_rows, coalesce(sum(pending_cents) over(), 0)::int as pending_transfer_cents,
+      source, id, sort_at, sort_created_at, order_id
+    from matching
+    order by sort_at desc, sort_created_at desc, id desc, source asc
+    ${exporting ? sql`` : sql`limit ${pageSize} offset ${offset}`}
+  `);
+  const selectedRows = selection.rows as any[];
+  let totalRows = Number(selectedRows[0]?.total_rows || 0);
+  const pendingTransferCents = Number(selectedRows[0]?.pending_transfer_cents || 0);
+  if (!selectedRows.length && offset > 0 && !exporting) {
+    const [totals] = (await db.execute(sql`
+      with matching as (${matching})
+      select count(*)::int as total_rows, coalesce(sum(pending_cents), 0)::int as pending_transfer_cents from matching
+    `)).rows as any[];
+    totalRows = Number(totals?.total_rows || 0);
+  }
+  const selected = selectedRows.filter((row) => row.source).map((row) => ({ source: row.source as string, id: Number(row.id), orderId: row.order_id == null ? null : Number(row.order_id) }));
+  const paymentIds = selected.filter((row) => row.source === "payment").map((row) => row.id);
+  const selfserviceIds = selected.filter((row) => row.source === "selfservice").map((row) => row.id);
+  const orderIds = [...new Set(selected.filter((row) => row.source === "payment").map((row) => row.orderId).filter((id): id is number => id != null))];
+  const rowsPromise = paymentIds.length ? db.select({ p: payments, customer: sql<string>`${users.firstName} || ' ' || ${users.lastName}` })
+    .from(payments).leftJoin(users, eq(users.id, payments.customerId)).where(inArray(payments.id, paymentIds)) : [];
+  const detailsPromise = paymentIds.length ? db.execute(sql`
     select p.id, coalesce(d.name, bd.name) as dog, op.name as operator,
       coalesce(s.name, 'Pagamento') as service,
       case when p.appointment_id is not null then 'Toelettatura servita'
@@ -64,51 +128,55 @@ r.get("/payments", requirePerm("incassi"), h(async (req, res) => {
       left join operators op on op.id=a.operator_id
       left join boarding_requests b on b.id=p.boarding_id left join dogs bd on bd.id=b.dog_id
     where p.id in (${sql.join(paymentIds.map((id) => sql`${id}`), sql`, `)})
-  `)).rows as any[] : [];
-  const orderIds = rows.map(({ p }) => p.orderId).filter((id): id is number => id != null);
-  const saleItems = orderIds.length ? (await db.execute(sql`select order_id, name, qty, item_type, category
-    from order_items where order_id in (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)}) order by id`)).rows as any[] : [];
-  let list: any[] = rows.map((x) => {
+  `).then((result) => result.rows as any[]) : Promise.resolve([] as any[]);
+  const saleItemsPromise = orderIds.length ? db.execute(sql`select order_id, name, qty, item_type, category
+    from order_items where order_id in (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)}) order by id`).then((result) => result.rows as any[]) : Promise.resolve([] as any[]);
+  const selfservicePromise = selfserviceIds.length ? db.select().from(selfserviceIncomes).where(inArray(selfserviceIncomes.id, selfserviceIds)) : [];
+  const financePromise = getFinancialSummary({
+    from: q.from, to: q.to, method: q.method,
+    channel: q.channel === "shop" ? "shop" : q.channel,
+    category: q.category,
+    search,
+    paymentIds: q.status && q.status !== "pagato" ? [] : undefined,
+    selfserviceIds: q.status && q.status !== "pagato" ? [] : undefined,
+  });
+  const [rows, details, saleItems, selfservice, finance] = await Promise.all([
+    rowsPromise, detailsPromise, saleItemsPromise, selfservicePromise, financePromise,
+  ]);
+  const detailsById = new Map(details.map((row) => [Number(row.id), row]));
+  const itemsByOrderId = new Map<number, any[]>();
+  for (const item of saleItems) {
+    const orderId = Number(item.order_id);
+    const group = itemsByOrderId.get(orderId) || [];
+    group.push(item);
+    itemsByOrderId.set(orderId, group);
+  }
+  const paymentList = new Map<number, any>();
+  for (const x of rows) {
     const { receiptStorageKey, receiptMime, receiptFileName, ...safePayment } = x.p;
-    const detail = details.find((row) => Number(row.id) === x.p.id);
-    const items = saleItems.filter((item) => Number(item.order_id) === x.p.orderId);
-    const categories = items.length ? [...new Set(items.map((item) => item.category || (item.item_type === "service" ? "Toelettatura servita" : "Shop")))] : [detail?.base_category || "Altro"];
-    return {
+    const detail = detailsById.get(x.p.id);
+    const items = itemsByOrderId.get(x.p.orderId ?? -1) || [];
+    const categories = items.length ? [...new Set(items.map((item) => String(item.category || "").trim() || (item.item_type === "service" ? "Toelettatura servita" : "Shop")))] : [detail?.base_category || "Altro"];
+    paymentList.set(x.p.id, {
       ...safePayment, hasReceipt: !!receiptStorageKey, sourceType: "payment", customer: x.customer,
       dog: detail?.dog, operator: detail?.operator, categories,
       description: items.length ? items.map((item) => `${item.qty} × ${item.name}`).join("; ") : x.p.boardingId ? "Pensione casalinga" : detail?.service,
-    };
-  });
-  if ((!q.channel || q.channel === "selfservice") && (!q.status || q.status === "pagato")) {
-    const selfservice = await db.select().from(selfserviceIncomes).where(and(
-      gte(selfserviceIncomes.incomeDate, q.from), lte(selfserviceIncomes.incomeDate, q.to),
-      q.method ? eq(selfserviceIncomes.method, q.method) : undefined,
-    )).orderBy(desc(selfserviceIncomes.incomeDate), desc(selfserviceIncomes.id));
-    list.push(...selfservice.map((entry) => ({
+    });
+  }
+  const selfserviceList = new Map<number, any>(selfservice.map((entry): [number, any] => [entry.id, {
       id: `selfservice-${entry.id}`, createdAt: entry.createdAt, paidAt: romeToDate(entry.incomeDate, "12:00"),
       customer: null, reason: `${entry.station}${entry.category ? ` · ${entry.category}` : ""}`,
       kind: "totale", method: entry.method, methodLabel: null, amountCents: entry.amountCents,
       status: "pagato", appointmentId: null, orderId: null, boardingId: null, note: entry.note,
       sourceType: "selfservice", sourceId: entry.id, hasReceipt: false, categories: ["Self-service"], description: entry.category || "Self-service",
-    })));
-  }
-  const search = q.q?.trim().toLocaleLowerCase("it");
-  if (search) list = list.filter((row) => [row.customer, row.dog, row.operator, row.description, row.reason, row.note, String(row.id)].some((value) => String(value || "").toLocaleLowerCase("it").includes(search)));
-  if (q.category) list = list.filter((row) => row.categories.includes(q.category));
-  list.sort((a, b) => new Date(b.paidAt ?? b.createdAt).getTime() - new Date(a.paidAt ?? a.createdAt).getTime());
-  const finance = await getFinancialSummary({
-    from: q.from, to: q.to, method: q.method,
-    channel: q.channel === "shop" ? "shop" : q.channel,
-    category: q.category,
-    paymentIds: list.filter((row) => row.sourceType === "payment").map((row) => row.id),
-    selfserviceIds: list.filter((row) => row.sourceType === "selfservice").map((row) => row.sourceId),
-  });
-  if (req.query.format === "csv") {
+    }]));
+  const list: any[] = selected.map((row) => row.source === "payment" ? paymentList.get(row.id) : selfserviceList.get(row.id)).filter(Boolean);
+  if (format === "csv") {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="incassi-${q.from}-${q.to}.csv"`);
     return res.send(toCsv(list.map((p) => ({ data: p.paidAt ?? p.createdAt, cliente: p.customer, animale: p.dog, categoria: p.categories.join("; "), voci: p.description, operatore: p.operator, causale: p.reason, tipo: p.kind, metodo: p.methodLabel || p.method, importo: ((p.kind === "rimborso" ? -1 : 1) * p.amountCents / 100).toFixed(2), stato: p.status, appuntamento: p.appointmentId, ordine: p.orderId, note: p.note }))));
   }
-  if (req.query.format === "xlsx" || req.query.format === "pdf") {
+  if (format === "xlsx" || format === "pdf") {
     const sheet = { name: "Movimenti", columns: [
       { key: "data", label: "Data", width: 14 }, { key: "customer", label: "Cliente", width: 16 }, { key: "dog", label: "Animale", width: 12 }, { key: "categorie", label: "Categorie", width: 18 }, { key: "description", label: "Voci", width: 24 }, { key: "operator", label: "Operatore", width: 12 }, { key: "reason", label: "Causale", width: 18 }, { key: "rif", label: "Collegato a", width: 12 },
       { key: "kind", label: "Tipo", width: 9 }, { key: "metodo", label: "Metodo", width: 12 }, { key: "importo", label: "Importo", money: true, width: 10 }, { key: "status", label: "Stato", width: 9 }, { key: "note", label: "Note", width: 18 }],
@@ -119,7 +187,8 @@ r.get("/payments", requirePerm("incassi"), h(async (req, res) => {
   for (const row of finance.methods) byMethod[row.method] = row.cents;
   res.json({
     rows: list, totalCents: finance.totalReceivedCents, byMethod, selfserviceCents: finance.selfserviceCents,
-    pendingTransferCents: list.filter((row) => row.method === "bonifico" && row.status === "in_attesa").reduce((sum, row) => sum + row.amountCents, 0),
+    pendingTransferCents,
+    pagination: { page, pageSize, totalRows, totalPages: Math.ceil(totalRows / pageSize) },
   });
 }));
 
@@ -235,7 +304,7 @@ r.post("/payments/:id/void", requireAdmin, h(async (req, res) => {
 }));
 
 /** Importi ancora da incassare: appuntamenti completati/confermati e ordini non saldati. */
-r.get("/outstanding", requirePerm("incassi"), h(async (_req, res) => res.json(await getOutstanding())));
+r.get("/outstanding", requirePerm("incassi"), requireNonOperator, h(async (_req, res) => res.json(await getOutstanding())));
 
 r.get("/payment-methods", requirePerm("pagamenti", "incassi"), h(async (_req, res) => {
   const s = await getSettings();
@@ -254,7 +323,7 @@ r.use("/selfservice", crud({
   afterSave: async () => {},
 }));
 
-r.get("/selfservice-summary", requirePerm("incassi", "pagamenti"), h(async (req, res) => {
+r.get("/selfservice-summary", requirePerm("incassi", "pagamenti"), requireNonOperator, h(async (req, res) => {
   const q = z.object({ from: zDay, to: zDay }).parse(req.query);
   const where = and(gte(selfserviceIncomes.incomeDate, q.from), lte(selfserviceIncomes.incomeDate, q.to));
   const [byStation, byDay, [tot]] = await Promise.all([

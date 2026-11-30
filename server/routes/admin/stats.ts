@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../../db";
-import { requirePerm } from "../../auth";
+import { requirePerm, requireNonOperator } from "../../auth";
 import { sendXlsx, sendPdf, type Sheet } from "../../services/exporter";
 import { h, zDay } from "../../util";
 import { romeToDate, addDays, todayRome } from "../../time";
@@ -84,7 +84,7 @@ async function buildStats(q: z.infer<typeof filters>) {
   };
 }
 
-r.get("/stats", requirePerm("statistiche"), h(async (req, res) => {
+r.get("/stats", requirePerm("statistiche"), requireNonOperator, h(async (req, res) => {
   const q = filters.parse(req.query);
   const d = await buildStats(q);
   if (!q.format) return res.json(d);
@@ -109,7 +109,7 @@ r.get("/stats", requirePerm("statistiche"), h(async (req, res) => {
 }));
 
 /** Dati rapidi per la dashboard del gestionale */
-r.get("/dashboard", h(async (_req, res) => {
+r.get("/dashboard", h(async (req, res) => {
   const today = todayRome();
   const from = romeToDate(today, "00:00"), to = romeToDate(addDays(today, 1), "00:00");
   const monthFrom = romeToDate(today.slice(0, 8) + "01", "00:00");
@@ -134,20 +134,24 @@ r.get("/dashboard", h(async (_req, res) => {
       from appointments a join services s on s.id = a.service_id join dogs d on d.id = a.dog_id left join operators o on o.id = a.operator_id
       where a.start_at >= ${from} and a.start_at < ${to} and a.status in ('confermata','attesa_pagamento','completata','richiesta','in_valutazione') order by a.start_at`),
   ]);
-  const [todayFinance, monthFinance, outstanding] = await Promise.all([
+  const financialSummary = req.user!.role === "operator" ? null : await Promise.all([
     getFinancialSummary({ from: today, to: today }),
     getFinancialSummary({ from: today.slice(0, 8) + "01", to: today }),
     getOutstanding(),
   ]);
+  const [todayFinance, monthFinance, outstanding] = financialSummary || [];
+  const safeCounts = req.user!.role === "operator" ? { ...counts, pending_transfers_cents: undefined } : counts;
   res.json({
     counts: {
-      ...counts,
-      today_cents: todayFinance.totalReceivedCents,
-      month_cents: monthFinance.totalReceivedCents,
-      today_selfservice: todayFinance.selfserviceCents,
-      month_selfservice: monthFinance.selfserviceCents,
-      month_outside_selfservice_cents: monthFinance.grossPaymentsCents,
-      outstanding_cents: outstanding.totalCents,
+      ...safeCounts,
+      ...(todayFinance ? {
+        today_cents: todayFinance.totalReceivedCents,
+        month_cents: monthFinance!.totalReceivedCents,
+        today_selfservice: todayFinance.selfserviceCents,
+        month_selfservice: monthFinance!.selfserviceCents,
+        month_outside_selfservice_cents: monthFinance!.grossPaymentsCents,
+        outstanding_cents: outstanding!.totalCents,
+      } : {}),
     },
     today: todayApps,
   });

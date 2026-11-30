@@ -29,7 +29,11 @@ async function myOperator(userId: number) {
   const [op] = await db.select().from(operators).where(eq(operators.userId, userId));
   return op;
 }
-const isManager = (u: any) => u.role === "admin" || hasPerm(u, "personale");
+const isManager = (u: any) => u.role === "admin" || (u.role === "manager" && hasPerm(u, "personale"));
+const withoutCompensation = (row: any) => {
+  const { hourlyRateCents: _rate, amountCents: _amount, ...safe } = row;
+  return safe;
+};
 
 // ---------- ore lavorate (presenza, distinta dalle ore prenotate per i clienti) ----------
 r.get("/worklogs", h(async (req, res) => {
@@ -43,18 +47,24 @@ r.get("/worklogs", h(async (req, res) => {
   const rows = await db.select({ w: workLogs, operatorName: operators.name }).from(workLogs).innerJoin(operators, eq(operators.id, workLogs.operatorId))
     .where(and(gte(workLogs.workDate, q.from), lte(workLogs.workDate, q.to), opFilter ? eq(workLogs.operatorId, opFilter) : undefined))
     .orderBy(desc(workLogs.workDate), asc(operators.name));
-  const list = rows.map((x) => ({ ...x.w, operatorName: x.operatorName }));
+  const isAdmin = req.user!.role === "admin";
+  const list = rows.map((x) => {
+    const row = { ...x.w, operatorName: x.operatorName };
+    return isAdmin ? row : withoutCompensation(row);
+  });
   if (q.format) {
     const cols: Column[] = [{ key: "operatorName", label: "Operatore", width: 14 }, { key: "workDate", label: "Data", width: 11 }, { key: "clockIn", label: "Entrata", width: 8 }, { key: "clockOut", label: "Uscita", width: 8 },
-      { key: "breakMin", label: "Pausa (min)", width: 9 }, { key: "rawMin", label: "Minuti reali", width: 9 }, { key: "effectiveMin", label: "Minuti conteggiati", width: 11 }, { key: "hourlyRateCents", label: "Tariffa", money: true, width: 9 },
-      { key: "amountCents", label: "Compenso", money: true, width: 10 }, { key: "note", label: "Note", width: 20 }];
-    const sheet = { name: "Ore lavorate", columns: cols, rows: list, totals: { operatorName: "Totale", effectiveMin: list.reduce((a, w) => a + w.effectiveMin, 0), amountCents: list.reduce((a, w) => a + w.amountCents, 0) } };
+      { key: "breakMin", label: "Pausa (min)", width: 9 }, { key: "rawMin", label: "Minuti reali", width: 9 }, { key: "effectiveMin", label: "Minuti conteggiati", width: 11 },
+      ...(isAdmin ? [{ key: "hourlyRateCents", label: "Tariffa", money: true, width: 9 }, { key: "amountCents", label: "Compenso", money: true, width: 10 }] as Column[] : []),
+      { key: "note", label: "Note", width: 20 }];
+    const sheet = { name: "Ore lavorate", columns: cols, rows: list, totals: { operatorName: "Totale", effectiveMin: list.reduce((a, w) => a + w.effectiveMin, 0), ...(isAdmin ? { amountCents: list.reduce((a, w) => a + w.amountCents, 0) } : {}) } };
     return q.format === "xlsx" ? sendXlsx(res, `ore-${q.from}-${q.to}`, [sheet]) : sendPdf(res, `ore-${q.from}-${q.to}`, "Ore lavorate", `Dal ${q.from} al ${q.to}`, [sheet], "Calcolo gestionale interno: non sostituisce cedolini o adempimenti fiscali e del lavoro.");
   }
   const summary: Record<number, any> = {};
   for (const w of list) {
-    const s = (summary[w.operatorId] ||= { operatorId: w.operatorId, name: w.operatorName, minutes: 0, amountCents: 0, unsettledCents: 0, days: 0 });
-    s.minutes += w.effectiveMin; s.amountCents += w.amountCents; s.days++; if (!w.settlementId) s.unsettledCents += w.amountCents;
+    const s = (summary[w.operatorId] ||= { operatorId: w.operatorId, name: w.operatorName, minutes: 0, days: 0, ...(isAdmin ? { amountCents: 0, unsettledCents: 0 } : {}) });
+    s.minutes += w.effectiveMin; s.days++;
+    if (isAdmin) { s.amountCents += w.amountCents; if (!w.settlementId) s.unsettledCents += w.amountCents; }
   }
   res.json({ rows: list, summary: Object.values(summary) });
 }));
@@ -65,6 +75,7 @@ const logSchema = z.object({
 });
 
 r.post("/worklogs", h(async (req, res) => {
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "hourlyRateCents")) throw new HttpError(403, "La tariffa e il compenso sono riservati all'Admin.");
   const d = logSchema.parse(req.body);
   const manager = isManager(req.user);
   if (!manager) {
@@ -73,10 +84,10 @@ r.post("/worklogs", h(async (req, res) => {
   }
   const [op] = await db.select().from(operators).where(eq(operators.id, d.operatorId));
   if (!op) throw new HttpError(404, "Operatore non trovato");
-  const rate = manager && d.hourlyRateCents != null ? d.hourlyRateCents : op.hourlyRateCents;
+  const rate = req.user!.role === "admin" && d.hourlyRateCents != null ? d.hourlyRateCents : op.hourlyRateCents;
   const [w] = await db.insert(workLogs).values({ ...d, hourlyRateCents: rate, ...(await compute(d.clockIn, d.clockOut, d.breakMin, rate)) }).returning();
   await audit(req, "create", "worklog", w.id, d);
-  res.status(201).json(w);
+  res.status(201).json(req.user!.role === "admin" ? w : withoutCompensation(w));
 }));
 
 /** Correzioni autorizzate: solo amministratore / gestione personale, con motivazione tracciata. Le giornate già liquidate non si modificano. */
@@ -87,6 +98,7 @@ r.patch("/worklogs/:id", h(async (req, res) => {
   if (!w0) throw new HttpError(404, "Registrazione non trovata");
   if (w0.settlementId) throw new HttpError(400, "Giornata già inclusa in una liquidazione: usa una rettifica sulla liquidazione");
   const d = logSchema.partial().extend({ correctionNote: zOptStr(1000) }).parse(req.body);
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "hourlyRateCents")) throw new HttpError(403, "La tariffa e il compenso sono riservati all'Admin.");
   if (!manager) {
     const me = await myOperator(req.user!.id);
     if (!me || me.id !== w0.operatorId || w0.clockOut || Object.keys(d).some((k) => !["clockOut", "breakMin", "note"].includes(k))) throw new HttpError(403, "Correzione riservata all'amministratore");
@@ -98,7 +110,7 @@ r.patch("/worklogs/:id", h(async (req, res) => {
   if (manager && w0.clockOut && d.correctionNote) Object.assign(patch, { corrected: true, correctedBy: req.user!.id });
   const [w] = await db.update(workLogs).set(patch).where(eq(workLogs.id, wid)).returning();
   await audit(req, "update", "worklog", wid, { before: w0, after: d });
-  res.json(w);
+  res.json(req.user!.role === "admin" ? w : withoutCompensation(w));
 }));
 
 r.delete("/worklogs/:id", requireAdmin, h(async (req, res) => {
@@ -117,15 +129,15 @@ r.post("/worklogs/clock", h(async (req, res) => {
   if (open) {
     const breakMin = z.object({ breakMin: z.number().int().min(0).max(600).optional() }).parse(req.body).breakMin ?? open.breakMin;
     const [w] = await db.update(workLogs).set({ clockOut: now.time, breakMin, ...(await compute(open.clockIn, now.time, breakMin, open.hourlyRateCents)) }).where(eq(workLogs.id, open.id)).returning();
-    return res.json({ action: "uscita", log: w });
+    return res.json({ action: "uscita", log: req.user!.role === "admin" ? w : withoutCompensation(w) });
   }
   const [w] = await db.insert(workLogs).values({ operatorId: me.id, workDate: now.day, clockIn: now.time, hourlyRateCents: me.hourlyRateCents }).returning();
-  res.json({ action: "entrata", log: w });
+  res.json({ action: "entrata", log: req.user!.role === "admin" ? w : withoutCompensation(w) });
 }));
 
 // ---------- liquidazione settimanale (pagamento del sabato) ----------
 /** Anteprima della settimana che termina nel giorno di paga: dettaglio giornaliero, totali e liquidazioni già create. */
-r.get("/settlements/preview", requirePerm("personale"), h(async (req, res) => {
+r.get("/settlements/preview", requireAdmin, h(async (req, res) => {
   const s = await getSettings();
   const day = z.object({ day: zDay }).parse(req.query).day;
   const wk = settlementWeek(day, s.staff.payWeekday);
@@ -146,7 +158,7 @@ r.get("/settlements/preview", requirePerm("personale"), h(async (req, res) => {
   res.json({ week: wk, operators: out });
 }));
 
-r.post("/settlements", requirePerm("personale"), h(async (req, res) => {
+r.post("/settlements", requireAdmin, h(async (req, res) => {
   const d = z.object({
     operatorId: z.number().int().positive(), day: zDay,
     adjustmentsCents: z.number().int().min(-10_000_000).max(10_000_000).default(0), adjustmentNote: zOptStr(1000), note: zOptStr(1000),
@@ -171,7 +183,7 @@ r.post("/settlements", requirePerm("personale"), h(async (req, res) => {
   res.status(201).json(st);
 }));
 
-r.patch("/settlements/:id", requirePerm("personale"), h(async (req, res) => {
+r.patch("/settlements/:id", requireAdmin, h(async (req, res) => {
   const sid = id(req.params.id);
   const d = z.object({
     status: z.enum(["da_pagare", "pagato"]).optional(), paidAt: zDay.nullable().optional(), paidMethod: zOptStr(30),
@@ -196,7 +208,7 @@ r.patch("/settlements/:id", requirePerm("personale"), h(async (req, res) => {
 }));
 
 /** Logical cancellation: retain the record, release days, preserve audit atomically. */
-r.delete("/settlements/:id", requirePerm("personale"), h(async (req, res) => {
+r.delete("/settlements/:id", requireAdmin, h(async (req, res) => {
   const sid = id(req.params.id);
   await db.transaction(async (tx) => {
     const [s0] = await tx.select().from(staffSettlements).where(eq(staffSettlements.id, sid)).for("update");
@@ -212,7 +224,7 @@ r.delete("/settlements/:id", requirePerm("personale"), h(async (req, res) => {
 }));
 
 /** Storico liquidazioni con esportazione PDF/Excel. */
-r.get("/settlements", requirePerm("personale"), h(async (req, res) => {
+r.get("/settlements", requireAdmin, h(async (req, res) => {
   const q = z.object({ from: zDay, to: zDay, operatorId: z.coerce.number().int().optional(), format: z.enum(["xlsx", "pdf"]).optional(), id: z.coerce.number().int().optional() }).parse(req.query);
   const rows = await db.select({ s: staffSettlements, name: operators.name }).from(staffSettlements).innerJoin(operators, eq(operators.id, staffSettlements.operatorId))
     .where(and(q.id ? eq(staffSettlements.id, q.id) : and(gte(staffSettlements.weekEnd, q.from), lte(staffSettlements.weekStart, q.to)), q.operatorId ? eq(staffSettlements.operatorId, q.operatorId) : undefined))

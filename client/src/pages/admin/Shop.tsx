@@ -8,8 +8,10 @@ import { fmtDateTime, fmtDay, fmtDate, todayISO, romeParts } from "@/lib/format"
 import { euro, ORDER_STATUS, BOARDING_STATUS, SIZE_LABELS, PAYMENT_METHODS } from "@shared/constants";
 import { boardingSettlement } from "@shared/boarding-settlement";
 import { UploadButton } from "./Content";
+import { useMe } from "@/lib/auth";
 
 export function Products() {
+  const { data: me } = useMe();
   const [tab, setTab] = useState("prodotti");
   const [variantsOf, setVariantsOf] = useState<any>(null);
   const { data: sup } = useQuery<any>({ queryKey: ["suppliers-all"], queryFn: () => get("/api/admin/suppliers?pageSize=100").catch(() => ({ rows: [] })) });
@@ -26,11 +28,11 @@ export function Products() {
       ) : (
         <ResourceManager title="Prodotti" subtitle="Catalogo condiviso da shop, magazzino, statistiche e Fidelity (alimenti e Private Label già predisposti)" endpoint="/api/admin/products" searchable
           toolbar={<UploadButton label="Carica foto prodotto" />}
-          defaults={{ category: cats?.rows?.[0]?.name || "Accessori", priceCents: 0, vatRate: 22, minStock: 0, isFood: false, privateLabel: false, earnsPoints: true, visibleOnline: true, active: true }}
+          defaults={{ category: cats?.rows?.[0]?.name || "Accessori", brand: "", priceCents: 0, vatRate: 22, minStock: 0, isFood: false, privateLabel: false, earnsPoints: true, visibleOnline: true, active: true }}
           fields={[
-            { name: "name", label: "Nome", required: true }, { name: "category", label: "Categoria", type: cats?.rows?.length ? "select" : "text", required: true, options: (cats?.rows || []).map((c: any) => c.name) },
+            { name: "name", label: "Nome", required: true }, { name: "brand", label: "Marca", nullable: true }, { name: "category", label: "Categoria", type: cats?.rows?.length ? "select" : "text", required: true, options: (cats?.rows || []).map((c: any) => c.name) },
             { name: "priceCents", label: "Prezzo di vendita", type: "money", required: true }, { name: "salePriceCents", label: "Prezzo scontato", type: "money" },
-            { name: "costCents", label: "Costo d'acquisto", type: "money" }, { name: "vatRate", label: "IVA %", type: "number" },
+            ...(me?.role === "admin" ? [{ name: "costCents", label: "Costo d'acquisto", type: "money" }] : []), { name: "vatRate", label: "IVA %", type: "number" },
             { name: "sku", label: "Codice (SKU)", nullable: true }, { name: "barcode", label: "Codice a barre", nullable: true },
             { name: "minStock", label: "Scorta minima", type: "number" },
             { name: "supplierId", label: "Fornitore", type: "select", numeric: true, options: (sup?.rows || []).map((x: any) => ({ value: x.id, label: x.name })) },
@@ -38,7 +40,7 @@ export function Products() {
             { name: "description", label: "Descrizione", type: "textarea", nullable: true },
             { name: "isFood", label: "Alimento", type: "checkbox" }, { name: "privateLabel", label: "Private Label", type: "checkbox" }, { name: "earnsPoints", label: "Genera punti Fidelity", type: "checkbox" },
             { name: "visibleOnline", label: "Visibile nello shop", type: "checkbox" }, { name: "active", label: "Attivo", type: "checkbox" },
-          ]}
+          ] as any}
           transform={(b) => ({ ...b, priceCents: b.priceCents ?? 0 })}
           columns={[
             { key: "name", label: "Prodotto", render: (r) => <><b>{r.name}</b><span className="block text-xs text-slate-500">{r.category}{r.sku ? ` · ${r.sku}` : ""}{r.isFood ? " · alimento" : ""}{r.privateLabel ? " · Private Label" : ""}</span></> },
@@ -57,19 +59,21 @@ export function Products() {
 function VariantsModal({ product, onClose }: { product: any; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const { data: me } = useMe();
   const { data } = useQuery<any[]>({ queryKey: ["variants", product.id], queryFn: () => get(`/api/admin/products/${product.id}/variants`) });
-  const [f, setF] = useState<any>({ name: "", sku: "", priceCents: null, minStock: 0 });
-  const add = async () => { try { await post(`/api/admin/products/${product.id}/variants`, { ...f, sku: f.sku || null }); setF({ name: "", sku: "", priceCents: null, minStock: 0 }); qc.invalidateQueries({ queryKey: ["variants", product.id] }); } catch (e: any) { toast(e.message, "err"); } };
+  const [f, setF] = useState<any>({ name: "", sku: "", priceCents: null, costCents: null, minStock: 0 });
+  const add = async () => { try { await post(`/api/admin/products/${product.id}/variants`, { ...f, ...(me?.role === "admin" ? {} : { costCents: undefined }), sku: f.sku || null }); setF({ name: "", sku: "", priceCents: null, costCents: null, minStock: 0 }); qc.invalidateQueries({ queryKey: ["variants", product.id] }); } catch (e: any) { toast(e.message, "err"); } };
   const toggle = async (v: any) => { await patch(`/api/admin/variants/${v.id}`, { active: !v.active }); qc.invalidateQueries({ queryKey: ["variants", product.id] }); };
   return (
     <Modal open onClose={onClose} title={`Varianti – ${product.name}`} wide>
       <p className="mb-3 text-sm text-slate-600">Es. formati, taglie o gusti. Ogni variante ha prezzo (vuoto = prezzo del prodotto) e giacenza propri; le quantità si caricano dal Magazzino.</p>
-      <table className="table-dp mb-4"><thead><tr><th>Variante</th><th>SKU</th><th>Prezzo</th><th>Giacenza</th><th>Attiva</th></tr></thead>
-        <tbody>{data?.map((v) => <tr key={v.id}><td>{v.name}</td><td>{v.sku}</td><td>{v.priceCents != null ? euro(v.priceCents) : "—"}</td><td>{v.stock}</td><td><button className="btn-ghost btn-sm" onClick={() => toggle(v)}>{v.active ? "✓ disattiva" : "attiva"}</button></td></tr>)}</tbody></table>
-      <div className="grid gap-2 sm:grid-cols-5 sm:items-end">
+      <div className="overflow-x-auto"><table className="table-dp mb-4"><thead><tr><th>Variante</th><th>SKU</th><th>Prezzo</th>{me?.role === "admin" && <th>Costo d'acquisto</th>}<th>Giacenza</th><th>Attiva</th></tr></thead>
+        <tbody>{data?.map((v) => <tr key={v.id}><td>{v.name}</td><td>{v.sku}</td><td>{v.priceCents != null ? euro(v.priceCents) : "—"}</td>{me?.role === "admin" && <td>{v.costCents != null ? euro(v.costCents) : "—"}</td>}<td>{v.stock}</td><td><button className="btn-ghost btn-sm" onClick={() => toggle(v)}>{v.active ? "✓ disattiva" : "attiva"}</button></td></tr>)}</tbody></table></div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6 sm:items-end">
         <Field label="Nome" className="sm:col-span-2"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="SKU"><input className="input" value={f.sku} onChange={(e) => setF({ ...f, sku: e.target.value })} /></Field>
         <Field label="Prezzo"><MoneyInput value={f.priceCents} onChange={(v) => setF({ ...f, priceCents: v })} /></Field>
+        {me?.role === "admin" && <Field label="Costo d'acquisto"><MoneyInput value={f.costCents} onChange={(v) => setF({ ...f, costCents: v })} /></Field>}
         <button className="btn-primary" disabled={!f.name} onClick={add}>Aggiungi</button>
       </div>
     </Modal>
@@ -77,6 +81,7 @@ function VariantsModal({ product, onClose }: { product: any; onClose: () => void
 }
 
 export function Stock() {
+  const { data: me } = useMe();
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = useState("movimenti");
@@ -95,8 +100,8 @@ export function Stock() {
   return (
     <div>
       <PageTitle title="Magazzino" subtitle="Carichi, scarichi, rettifiche, inventario e scorte minime. Le vendite online ed al banco scaricano in automatico.">
-        <a href="/api/admin/stock/inventory?format=xlsx" className="btn-outline btn-sm"><Download size={14} /> Inventario Excel</a>
-        <a href="/api/admin/stock/inventory?format=pdf" className="btn-outline btn-sm"><Download size={14} /> PDF</a>
+        {me?.role === "admin" && <><a href="/api/admin/stock/inventory?format=xlsx" className="btn-outline btn-sm"><Download size={14} /> Inventario Excel</a>
+        <a href="/api/admin/stock/inventory?format=pdf" className="btn-outline btn-sm"><Download size={14} /> PDF</a></>}
       </PageTitle>
       <div className="card mb-5">
         <h2 className="mb-3 font-bold">Nuovo movimento</h2>
@@ -129,11 +134,11 @@ export function Suppliers() {
   return (
     <ResourceManager title="Fornitori" endpoint="/api/admin/suppliers" searchable defaults={{ active: true }}
       fields={[
-        { name: "name", label: "Ragione sociale", required: true }, { name: "contact", label: "Referente", nullable: true }, { name: "email", label: "Email", type: "email", nullable: true },
+        { name: "name", label: "Ragione sociale", required: true }, { name: "category", label: "Categoria", nullable: true }, { name: "contact", label: "Referente", nullable: true }, { name: "email", label: "Email", type: "email", nullable: true },
         { name: "phone", label: "Telefono", nullable: true }, { name: "vatNumber", label: "Partita IVA", nullable: true }, { name: "address", label: "Indirizzo", nullable: true },
         { name: "notes", label: "Note", type: "textarea", nullable: true }, { name: "active", label: "Attivo", type: "checkbox" },
       ]}
-      columns={[{ key: "name", label: "Fornitore" }, { key: "contact", label: "Referente" }, { key: "phone", label: "Telefono" }, { key: "email", label: "Email" }]}
+      columns={[{ key: "name", label: "Fornitore", render: (r) => <>{r.name}{r.category && <span className="block text-xs text-slate-500">{r.category}</span>}</> }, { key: "contact", label: "Referente" }, { key: "phone", label: "Telefono" }, { key: "email", label: "Email" }]}
     />
   );
 }
@@ -186,7 +191,7 @@ export function QuickBoarding({ date, time, onClose, onCreated }: { date: string
   });
   const { data: dogs } = useQuery<any[]>({
     queryKey: ["boarding-customer-dogs", customer?.id],
-    queryFn: () => get(`/api/admin/customers/${customer.id}/dogs`),
+    queryFn: () => get(`/api/admin/dogs?ownerId=${customer.id}`),
     enabled: !!customer?.id,
   });
   const save = async () => {

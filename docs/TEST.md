@@ -1,5 +1,65 @@
 # Esiti dei test – Dog's Planet
 
+## Terzo macro-blocco: catalogo, economia e privacy — 30/11/2026
+
+- Riuso verificato: categorie/prestazioni, regole per taglia e mantello,
+  varianti, prezzi e durata erano già amministrabili e alimentavano sia il sito
+  sia le richieste. `tests/catalog-save.integration.ts` ha creato una categoria
+  e una prestazione sintetiche, modificato prezzi/durate/varianti e verificato
+  che pubblico e prenotazioni leggessero la stessa fonte; la fixture è stata
+  rimossa e l'impronta del catalogo ripristinata.
+- Aggiunti: gestione economica e prima nota, spese e ricorrenze manuali,
+  acquisti fornitori atomici, snapshot costi prodotti/varianti, profili
+  informativi operatori con calcolo automatico disattivato, filtri ed export
+  CSV/XLSX/PDF, allegati privati e link/QR privacy con importazione prudente.
+  Dettagli in [economic-management.md](economic-management.md).
+- `tests/economy-privacy.integration.ts`: creazione rapida e comparsa in agenda,
+  spesa e acquisto idempotenti, stock e costo snapshot, ricorrenze duplicate
+  bloccate, costi operatore senza automatismi, import CSV/XLSX senza merge o
+  consenso inventato, QR privo di PII, presa visione separata dal marketing e
+  revoca. Export CSV/XLSX/PDF. Fixture eliminate con confronto delle impronte.
+- `tests/agenda-workflow.integration.ts`: note e blocchi, fasi multi-operatore,
+  competenze, conflitti, pensione multi-giorno, capienza e chiusura idempotente.
+- `tests/accounting.integration.ts`: vendita mista, stock, acconti/saldi,
+  rimborsi, pagamenti in attesa, riconciliazione Dashboard/Pagamenti/Statistiche,
+  ricerca ed export. Fixture eliminate.
+- Nello stesso collaudo, con 2.500 movimenti sintetici: pagina pagamenti da 50
+  righe (29,6 KB) con mediana 515 ms; ricerca filtrata con mediana 267 ms;
+  RSS del processo osservata da 356 a 491 MB. È una singola misura, non una
+  garanzia o prova che ogni lentezza del gestionale sia risolta.
+- Controlli dei permessi: l'operatore non legge statistiche, incassi, scadenze,
+  liquidazioni o profili costo; le risposte su ore/operatori non espongono
+  tariffe o compensi. API verificata, non solo interfaccia.
+- Matrice degli scenari richiesti:
+
+  | # | Scenario | Esito |
+  |---|---|---|
+  | 1–2 | Creazione rapida Admin e presenza nell'agenda del giorno | Superato via API |
+  | 3 | Note e blocchi di agenda | Superato via API |
+  | 4–5 | Lavorazioni multi-operatore e controllo competenze | Superato via API |
+  | 6–7 | Soggiorno multi-giorno, capienza e chiusura | Superato via API |
+  | 8–10 | Vendita mista, magazzino e acconti/saldi | Superato via API/DB |
+  | 11–13 | Spese fornitori, profili costi e prima nota | Superato via API/DB |
+  | 14 | Totali coerenti fra Dashboard, Pagamenti e Statistiche | Superato |
+  | 15 | Import privacy, link/QR, presa visione, marketing e revoca | Superato con fixture |
+  | 16 | Manifest, worker, aggiornamenti e icone PWA | Test automatici superati; nessun telefono fisico |
+  | 17 | Usabilità mobile Admin | Controllati breakpoint e target minimi nei test/codice; UI Admin autenticata non verificata visivamente |
+  | 18 | Ruoli: costi e compensi non visibili agli operatori | Superato via API |
+  | 19 | Export CSV, XLSX e PDF | Superato |
+  | 20 | Idempotenza e assenza di duplicati | Superato su spese, acquisti, vendite e ricorrenze |
+
+- Suite logica: 138/138 test superati nell'ultima esecuzione completa; controllo
+  TypeScript e build superati. PostgreSQL sviluppo: migrazioni `0021`–`0024`
+  applicate, `db:check` = 65 tabelle / 821 colonne.
+- Limiti: nessuna sessione Admin browserizzata, quindi non si dichiara verificata
+  la resa visiva autenticata desktop/mobile. Il flusso allegati non ha avuto un
+  upload di prova; il codice mantiene file privati e l'endpoint pubblico
+  `/files/supplier-documents/...` restituisce 404. L'installazione PWA su telefono
+  fisico non è stata provata. `tests/db/run.sh` richiede un `TEST_DATABASE_URL`
+  dedicato e vuoto, non configurato: non è stato eseguito.
+- Nessun database di produzione, servizio esterno, DNS, pagamento reale, invio
+  email/push o pubblicazione modificati.
+
 ## Agenda, lavorazioni e pensione — 30/11/2026
 
 - L'agenda consente di aprire da uno slot il flusso giusto: appuntamento,

@@ -91,6 +91,12 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+export function requireNonOperator(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) return res.status(401).json({ error: "Accesso richiesto" });
+  if (req.user.role === "operator") return res.status(403).json({ error: "I dati economici sono riservati all'amministratore e alla gestione autorizzata." });
+  next();
+}
+
 /** Richiede almeno uno dei permessi indicati. */
 export function requirePerm(...perms: Permission[]) {
   return (req: Request, res: Response, next: NextFunction) => {

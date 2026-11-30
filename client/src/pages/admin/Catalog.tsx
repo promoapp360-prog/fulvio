@@ -192,6 +192,8 @@ function HourlyRateSettings() {
 export function Operators() {
   const qc = useQueryClient();
   const toast = useToast();
+  const { data: me } = useMe();
+  const financialAdmin = me?.role === "admin";
   const { data: ops, isLoading } = useAdminOperators();
   const { data: services } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services") });
   const { data: staff } = useQuery<any>({ queryKey: ["staff-users"], queryFn: () => get("/api/admin/users").catch(() => ({ rows: [] })) });
@@ -202,6 +204,7 @@ export function Operators() {
   const save = async () => {
     setErr(null);
     const { id, createdAt, ...body } = edit;
+    if (!financialAdmin) delete body.hourlyRateCents;
     body.shifts = body.shifts.map(({ weekday, startTime, endTime, breakStart, breakEnd }: any) => ({ weekday: Number(weekday), startTime, endTime, breakStart: breakStart || null, breakEnd: breakEnd || null }));
     body.sortOrder = Number(body.sortOrder); body.userId = body.userId ? Number(body.userId) : null; body.vatNumber = body.vatNumber || null; body.bio = body.bio || null;
     try { if (id) await patch(`/api/admin/operators/${id}`, body); else await post("/api/admin/operators", body); toast("Operatore salvato"); setEdit(null); qc.invalidateQueries({ queryKey: ["admin-operators"] }); qc.invalidateQueries({ queryKey: ["admin-services"] }); }
@@ -211,7 +214,7 @@ export function Operators() {
 
   return (
     <div>
-      <PageTitle title="Operatori" subtitle="Collaboratori, competenze (servizi abilitati), compenso orario e turni settimanali">
+      <PageTitle title="Operatori" subtitle="Collaboratori, competenze e turni settimanali">
         <button className="btn-primary btn-sm" onClick={() => open({})}><Plus size={14} /> Nuovo operatore</button>
       </PageTitle>
       {isLoading ? <Spinner /> : (
@@ -220,7 +223,7 @@ export function Operators() {
             <div key={o.id} className={`card ${!o.active ? "opacity-60" : ""}`}>
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-full font-bold text-white" style={{ background: o.color }}>{o.name[0]}</span>
-                  <div><h3 className="text-lg font-bold">{o.name}</h3><p className="text-xs text-slate-500">{euro(o.hourlyRateCents)}/ora · {o.bookableOnline ? "prenotabile online" : "solo dal salone"}</p></div></div>
+                  <div><h3 className="text-lg font-bold">{o.name}</h3><p className="text-xs text-slate-500">{financialAdmin && o.hourlyRateCents != null ? `${euro(o.hourlyRateCents)}/ora · ` : ""}{o.bookableOnline ? "prenotabile online" : "solo dal salone"}</p></div></div>
                 <button className="btn-ghost btn-sm" onClick={() => open(o)}><Pencil size={14} /></button>
               </div>
               <ul className="mt-3 space-y-0.5 text-sm">{o.shifts.map((s: any) => <li key={s.id}><b className="inline-block w-24">{WEEKDAYS[s.weekday]}</b>{s.startTime}–{s.endTime}{s.breakStart && <span className="text-xs text-slate-500"> (pausa {s.breakStart}–{s.breakEnd})</span>}</li>)}</ul>
@@ -235,7 +238,7 @@ export function Operators() {
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Nome *"><input className="input" required value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
               <Field label="Colore agenda"><input type="color" className="h-10 w-20 rounded" value={edit.color} onChange={(e) => setEdit({ ...edit, color: e.target.value })} /></Field>
-              <Field label="Compenso orario"><MoneyInput value={edit.hourlyRateCents} onChange={(v) => setEdit({ ...edit, hourlyRateCents: v ?? 0 })} /></Field>
+              {financialAdmin && <Field label="Compenso orario"><MoneyInput value={edit.hourlyRateCents} onChange={(v) => setEdit({ ...edit, hourlyRateCents: v ?? 0 })} /></Field>}
               <Field label="Partita IVA"><input className="input" value={edit.vatNumber || ""} onChange={(e) => setEdit({ ...edit, vatNumber: e.target.value })} /></Field>
               <Field label="Utente collegato" hint="Per timbrature e agenda personale"><select className="input" value={edit.userId || ""} onChange={(e) => setEdit({ ...edit, userId: e.target.value })}><option value="">—</option>{staff?.rows?.map((u: any) => <option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}</select></Field>
               <Field label="Ordine"><input type="number" className="input" value={edit.sortOrder} onChange={(e) => setEdit({ ...edit, sortOrder: e.target.value })} /></Field>

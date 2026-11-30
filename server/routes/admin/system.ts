@@ -1,9 +1,11 @@
 import { Router } from "express";
 import multer from "multer";
+import QRCode from "qrcode";
+import crypto from "node:crypto";
 import { z } from "zod";
 import { desc, eq, sql, and, ilike, or, asc } from "drizzle-orm";
 import { db } from "../../db";
-import { auditLog, emailQueue, pushLog, privacyContacts, privacyContactHistory, contactImports, consentPolicies, customerConsents, users, cookieChoices } from "../../../shared/schema";
+import { auditLog, emailQueue, pushLog, privacyContacts, privacyContactHistory, contactImports, consentPolicies, customerConsents, users, cookieChoices, pages } from "../../../shared/schema";
 import { requirePerm, requireAdmin } from "../../auth";
 import { audit } from "../../services/audit";
 import { retryEmail } from "../../services/email";
@@ -79,7 +81,38 @@ r.get("/privacy-contacts", requirePerm("privacy"), h(async (req, res) => {
     db.select({ count: sql<number>`count(*)::int` }).from(privacyContacts).where(where),
     db.select().from(contactImports).orderBy(desc(contactImports.id)).limit(20),
   ]);
-  res.json({ rows, total: count, page, pageSize, imports });
+  res.json({ rows: rows.map(({ shareTokenHash, ...row }) => ({ ...row, hasShareLink: !!shareTokenHash })), total: count, page, pageSize, imports });
+}));
+
+function privacyLinkHash(token: string) { return crypto.createHash("sha256").update(token).digest("hex"); }
+
+r.post("/privacy-contacts/:id/share-link", requirePerm("privacy"), h(async (req, res) => {
+  const contactId = id(req.params.id);
+  const [contact] = await db.select({ id: privacyContacts.id }).from(privacyContacts).where(eq(privacyContacts.id, contactId));
+  if (!contact) throw new HttpError(404, "Contatto non trovato.");
+  const [policy] = await db.select({ id: pages.id }).from(pages).where(and(eq(pages.slug, "privacy-policy"), eq(pages.published, true)));
+  if (!policy) throw new HttpError(409, "Prima di generare il link, pubblica l'informativa privacy completa e convalidata.");
+  const token = crypto.randomBytes(32).toString("base64url");
+  const tokenHash = privacyLinkHash(token);
+  await db.update(privacyContacts).set({
+    shareTokenHash: tokenHash, shareTokenIssuedAt: new Date(), shareTokenRevokedAt: null, updatedAt: new Date(),
+  }).where(eq(privacyContacts.id, contactId));
+  const configured = process.env.PUBLIC_URL?.trim().replace(/\/+$/, "");
+  const origin = configured || `${req.protocol}://${req.get("host")}`;
+  const url = `${origin}/privacy-consent/${token}`;
+  const qrDataUrl = await QRCode.toDataURL(url, { width: 280, margin: 2, errorCorrectionLevel: "M" });
+  await audit(req, "privacy_link_create", "privacy_contact", contactId, { tokenHashPrefix: tokenHash.slice(0, 12) });
+  res.set("Cache-Control", "no-store").json({ url, qrDataUrl });
+}));
+
+r.post("/privacy-contacts/:id/share-link/revoke", requirePerm("privacy"), h(async (req, res) => {
+  const contactId = id(req.params.id);
+  const [row] = await db.update(privacyContacts).set({
+    shareTokenHash: null, shareTokenRevokedAt: new Date(), updatedAt: new Date(),
+  }).where(eq(privacyContacts.id, contactId)).returning({ id: privacyContacts.id });
+  if (!row) throw new HttpError(404, "Contatto non trovato.");
+  await audit(req, "privacy_link_revoke", "privacy_contact", contactId);
+  res.json({ ok: true });
 }));
 
 r.get("/privacy-contacts/:id/history", requirePerm("privacy"), h(async (req, res) => {
@@ -108,19 +141,36 @@ r.patch("/privacy-contacts/:id", requirePerm("privacy"), h(async (req, res) => {
     if (c.linkedUserId) await db.update(users).set({ consentMarketing: d.marketingStatus === "concesso", consentDate: new Date() }).where(eq(users.id, c.linkedUserId));
   }
   await audit(req, "privacy_update", "privacy_contact", cid, d);
-  res.json(c);
+  const { shareTokenHash: _shareTokenHash, ...safeContact } = c;
+  res.json(safeContact);
 }));
 
 /**
- * Importazione CSV (predisposizione): validazione, riconoscimento duplicati (email, telefono, id esterno),
- * associazione ai clienti esistenti, registro importazioni e storico. I contatti importati NON sono mai autorizzati
+ * Importazione CSV (predisposizione): validazione, riconoscimento duplicati prudenti,
+ * collegamento soltanto con identificativo esterno e fonte coerenti, registro importazioni e storico. I contatti importati NON sono mai autorizzati
  * al marketing in automatico: un consenso dichiarato nel file resta "da verificare".
  * Colonne: id_esterno, nome, cognome, email, telefono, stato_informativa, versione_informativa, data_presa_visione,
  *          consenso_marketing, data_consenso, fonte, prova_consenso
  */
 r.post("/privacy-contacts/import", requirePerm("privacy"), csvUpload.single("file"), h(async (req, res) => {
-  if (!req.file) throw new HttpError(400, "Carica un file CSV");
-  const rowsCsv = parseCsv(req.file.buffer.toString("utf8"));
+  if (!req.file) throw new HttpError(400, "Carica un file CSV o XLSX.");
+  const isXlsx = req.file.originalname.toLowerCase().endsWith(".xlsx");
+  let rowsCsv: string[][];
+  if (isXlsx) {
+    const excel: any = await import("exceljs");
+    const Workbook = excel.Workbook || excel.default?.Workbook;
+    if (typeof Workbook !== "function") throw new HttpError(500, "Lettura dei file Excel non disponibile.");
+    const workbook = new Workbook();
+    await workbook.xlsx.load(req.file.buffer as any);
+    const sheet = workbook.worksheets[0];
+    if (!sheet) throw new HttpError(400, "Il file Excel non contiene un foglio.");
+    rowsCsv = [];
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      rowsCsv.push(Array.from({ length: row.cellCount }, (_, i) => row.getCell(i + 1).text || ""));
+    });
+  } else {
+    rowsCsv = parseCsv(req.file.buffer.toString("utf8").replace(/^\uFEFF/, ""));
+  }
   if (rowsCsv.length < 2) throw new HttpError(400, "Il file non contiene righe");
   const head = rowsCsv[0].map((x) => x.trim().toLowerCase().replace(/\s+/g, "_"));
   const col = (...names: string[]) => head.findIndex((x) => names.includes(x));
@@ -134,8 +184,7 @@ r.post("/privacy-contacts/import", requirePerm("privacy"), csvUpload.single("fil
   const [imp] = await db.insert(contactImports).values({ filename: req.file.originalname.slice(0, 255), source, rowsTotal: rowsCsv.length - 1, createdBy: req.user!.id }).returning();
   const stats = { imported: 0, updated: 0, skipped: 0, linked: 0, duplicates: 0 };
   const errors: { row: number; error: string }[] = [];
-  const parseDate = (v: string) => { if (!v) return null; const d = new Date(v.replace(/^(\d{2})\/(\d{2})\/(\d{4})/, "$3-$2-$1")); return isNaN(d.getTime()) ? null : d; };
-  const PST = ["non_inviata", "inviata", "presa_visione", "accettata", "rifiutata"];
+  const seen = new Set<string>();
   for (const [i, r0] of rowsCsv.slice(1).entries()) {
     const n = i + 2;
     const get = (k: number) => (k >= 0 ? (r0[k] || "").trim() : "");
@@ -145,35 +194,49 @@ r.post("/privacy-contacts/import", requirePerm("privacy"), csvUpload.single("fil
     if (!email && !phone) { stats.skipped++; errors.push({ row: n, error: "email e telefono mancanti" }); continue; }
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { stats.skipped++; errors.push({ row: n, error: `email non valida: ${email}` }); continue; }
     if (phone && normalizePhone(phone).length < 6) { stats.skipped++; errors.push({ row: n, error: `telefono non valido: ${phone}` }); continue; }
-    const pst = get(ix.pst).toLowerCase().replace(/\s+/g, "_");
-    const declaredMkt = truthy(get(ix.cm));
-    const values: any = {
-      firstName: get(ix.first) || null, lastName: get(ix.last) || null, email, phone, externalId: ext, source: get(ix.src) || source, importId: imp.id,
-      privacyStatus: PST.includes(pst) ? pst : "non_inviata", privacyVersion: get(ix.pver) || null, privacySeenAt: parseDate(get(ix.pseen)),
-      consentProof: get(ix.proof) || null, consentMarketing: false, marketingStatus: declaredMkt ? "da_verificare" : "non_richiesto",
-      consentDate: parseDate(get(ix.date)), updatedAt: new Date(),
-    };
-    // riconoscimento duplicati: id esterno, email, telefono normalizzato
     const norm = phone ? normalizePhone(phone) : null;
-    const [ex] = await db.select().from(privacyContacts).where(or(
-      ext ? and(eq(privacyContacts.externalId, ext), eq(privacyContacts.source, values.source)) : sql`false`,
+    const rowSource = get(ix.src) || source;
+    const declaredMkt = truthy(get(ix.cm));
+    const seenKeys = [ext ? `id:${rowSource}:${ext}` : "", email ? `email:${email}` : "", norm ? `phone:${norm}` : ""].filter(Boolean);
+    if (seenKeys.some((key) => seen.has(key))) {
+      stats.skipped++; stats.duplicates++; errors.push({ row: n, error: "duplicato nel file: verifica manuale richiesta" }); continue;
+    }
+    seenKeys.forEach((key) => seen.add(key));
+    const [sameExternal] = ext ? await db.select().from(privacyContacts).where(and(eq(privacyContacts.externalId, ext), eq(privacyContacts.source, rowSource))).limit(1) : [];
+    const candidates = await db.select({ id: privacyContacts.id }).from(privacyContacts).where(or(
       email ? sql`lower(${privacyContacts.email}) = ${email}` : sql`false`,
       norm ? sql`regexp_replace(coalesce(${privacyContacts.phone}, ''), '\\D', '', 'g') in (${norm}, ${"39" + norm})` : sql`false`,
-    )).limit(1);
-    const [u] = await db.select({ id: users.id }).from(users).where(and(eq(users.role, "customer"), or(
+    )).limit(10);
+    const otherContact = candidates.some((c) => c.id !== sameExternal?.id);
+    const [existingUser] = await db.select({ id: users.id }).from(users).where(and(eq(users.role, "customer"), or(
       email ? sql`lower(${users.email}) = ${email}` : sql`false`,
-      norm ? sql`regexp_replace(coalesce(${users.phone}, ''), '\\D', '', 'g') in (${norm}, ${"39" + norm})` : sql`false`))).limit(1);
-    if (u) { values.linkedUserId = u.id; stats.linked++; }
-    if (ex) {
-      stats.duplicates++;
-      // un aggiornamento non può mai trasformare in automatico un consenso in "concesso"
-      if (["concesso", "revocato", "negato"].includes(ex.marketingStatus)) { delete values.marketingStatus; delete values.consentMarketing; }
-      await db.update(privacyContacts).set(values).where(eq(privacyContacts.id, ex.id));
-      await db.insert(privacyContactHistory).values({ contactId: ex.id, actorId: req.user!.id, importId: imp.id, changes: { tipo: "aggiornamento_import", valori: values } });
+      norm ? sql`regexp_replace(coalesce(${users.phone}, ''), '\\D', '', 'g') in (${norm}, ${"39" + norm})` : sql`false`,
+    ))).limit(1);
+    const userConflict = !!existingUser && existingUser.id !== sameExternal?.linkedUserId;
+    if (otherContact || userConflict) {
+      stats.skipped++; stats.duplicates++;
+      errors.push({ row: n, error: "possibile contatto/cliente esistente: nessun collegamento automatico; verifica manuale richiesta" });
+      continue;
+    }
+    const values: any = {
+      firstName: get(ix.first) || null, lastName: get(ix.last) || null, email, phone,
+      externalId: ext, source: rowSource, importId: imp.id,
+      // Una dichiarazione nel file non prova presa visione né consenso.
+      privacyStatus: "non_inviata", privacyVersion: null, privacySeenAt: null,
+      consentProof: null, consentMarketing: false, marketingStatus: declaredMkt ? "da_verificare" : "non_richiesto",
+      consentDate: null, updatedAt: new Date(),
+    };
+    if (sameExternal) {
+      const [updated] = await db.update(privacyContacts).set({
+        firstName: values.firstName, lastName: values.lastName, email, phone,
+        importId: imp.id, updatedAt: new Date(),
+        ...(!["concesso", "revocato", "negato"].includes(sameExternal.marketingStatus) && declaredMkt ? { marketingStatus: "da_verificare" } : {}),
+      }).where(eq(privacyContacts.id, sameExternal.id)).returning({ id: privacyContacts.id });
+      await db.insert(privacyContactHistory).values({ contactId: updated.id, actorId: req.user!.id, importId: imp.id, changes: { tipo: "aggiornamento_import_con_id_esterno", campi: ["nome", "cognome", "email", "telefono"], marketingDeclarationUnverified: declaredMkt } });
       stats.updated++;
     } else {
       const [c] = await db.insert(privacyContacts).values(values).returning();
-      await db.insert(privacyContactHistory).values({ contactId: c.id, actorId: req.user!.id, importId: imp.id, changes: { tipo: "importazione", valori: values } });
+      await db.insert(privacyContactHistory).values({ contactId: c.id, actorId: req.user!.id, importId: imp.id, changes: { tipo: "importazione_senza_consensi_verificati", marketingDeclarationUnverified: declaredMkt } });
       stats.imported++;
     }
   }

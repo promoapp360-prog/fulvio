@@ -19,6 +19,7 @@ import { Products, Stock, Suppliers, Orders, Boarding } from "./Shop";
 import { Content, SeoPage, Promotions, Communications } from "./Content";
 import { Stats } from "./Stats";
 import { SettingsPage, Privacy } from "./System";
+import EconomyPage from "./Economy";
 
 // Menu amministrativo (punto 30): ogni voce visibile solo con il permesso corrispondente
 const MENU: { href: string; label: string; icon: any; perm: string[]; group: string }[] = [
@@ -31,8 +32,9 @@ const MENU: { href: string; label: string; icon: any; perm: string[]; group: str
   { href: "/admin/operatori", label: "Operatori", icon: UserCog, perm: ["personale"], group: "Salone" },
   { href: "/admin/turni", label: "Turni e disponibilità", icon: CalendarClock, perm: ["personale"], group: "Salone" },
   { href: "/admin/ore", label: "Ore lavorate", icon: Clock, perm: ["personale", "agenda_view"], group: "Personale" },
-  { href: "/admin/compensi", label: "Compensi collaboratori", icon: HandCoins, perm: ["personale"], group: "Personale" },
+  { href: "/admin/compensi", label: "Compensi collaboratori", icon: HandCoins, perm: ["admin"], group: "Personale" },
   { href: "/admin/pagamenti", label: "Pagamenti", icon: Wallet, perm: ["incassi", "pagamenti"], group: "Cassa" },
+  { href: "/admin/economia", label: "Gestione economica", icon: Wallet, perm: ["admin"], group: "Cassa" },
   { href: "/admin/self-service", label: "Incassi self-service", icon: Droplets, perm: ["pagamenti", "incassi"], group: "Cassa" },
   { href: "/admin/fidelity", label: "Fidelity Card", icon: Star, perm: ["fidelity"], group: "Cassa" },
   { href: "/admin/pensione", label: "Pensione casalinga", icon: Home, perm: ["pensione"], group: "Servizi extra" },
@@ -79,7 +81,7 @@ export default function AdminArea() {
   if (isLoading) return <Spinner />;
   if (!me) return <Redirect to={`/login?next=${encodeURIComponent(loc)}`} />;
   if (!isStaffRole(me)) return <Redirect to="/account" />;
-  const allowed = MENU.filter((m) => can(me, ...m.perm));
+  const allowed = MENU.filter((m) => m.perm.includes("admin") ? me.role === "admin" : can(me, ...m.perm));
   const groups = Array.from(new Set(allowed.map((m) => m.group)));
   const badge = (href: string) => href === "/admin/richieste" ? dash?.counts?.actionable_requests || 0 : href === "/admin/pensione" ? dash?.counts?.boarding : href === "/admin/ordini" ? dash?.counts?.orders : href === "/admin/magazzino" ? dash?.counts?.low_stock : href === "/admin/comunicazioni" ? dash?.counts?.failed_emails : 0;
 
@@ -134,8 +136,9 @@ export default function AdminArea() {
             <Route path="/admin/operatori"><Guard perm="personale"><Operators /></Guard></Route>
             <Route path="/admin/turni"><Guard perm="personale"><Availability /></Guard></Route>
             <Route path="/admin/ore"><Guard perm="personale,agenda_view"><Worklogs /></Guard></Route>
-            <Route path="/admin/compensi"><Guard perm="personale"><Settlements /></Guard></Route>
+            <Route path="/admin/compensi"><Guard perm="admin"><Settlements /></Guard></Route>
             <Route path="/admin/pagamenti"><Guard perm="incassi,pagamenti"><Payments /></Guard></Route>
+            <Route path="/admin/economia"><Guard perm="admin"><EconomyPage /></Guard></Route>
             <Route path="/admin/self-service"><Guard perm="pagamenti,incassi"><SelfService /></Guard></Route>
             <Route path="/admin/fidelity"><Guard perm="fidelity"><Loyalty /></Guard></Route>
             <Route path="/admin/pensione"><Guard perm="pensione"><Boarding /></Guard></Route>

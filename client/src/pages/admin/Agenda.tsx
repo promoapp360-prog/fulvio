@@ -7,7 +7,7 @@ import { del, get, patch, post } from "@/lib/api";
 import { useMe, can } from "@/lib/auth";
 import { todayISO, addDaysISO, weekdayISO, romeParts, fmtDay, fmtDateTime } from "@/lib/format";
 import { STATUS_COLORS, STATUS_LABELS, WEEKDAYS, BOARDING_STATUS, euro } from "@shared/constants";
-import AppointmentDetail, { useAdminOperators } from "./AppointmentDetail";
+import AppointmentDetail, { useAdminOperators, useAdminResources } from "./AppointmentDetail";
 import AgendaDay from "./AgendaDay";
 import { isPendingRequest, planningStart, requestColor } from "@shared/agenda-planning";
 import { CounterSale, QuickBoarding } from "./Shop";
@@ -186,7 +186,7 @@ function AgendaEntryEditor({ date, time, operatorId, entry, onClose }: { date: s
   const qc = useQueryClient();
   const toast = useToast();
   const { data: ops } = useAdminOperators();
-  const { data: resources } = useQuery<any[]>({ queryKey: ["admin-resources"], queryFn: () => get("/api/admin/resources") });
+  const { data: resources } = useAdminResources();
   const [form, setForm] = useState<any>(() => ({
     kind: entry?.kind || "blocco", title: entry?.title || "", notes: entry?.notes || "",
     date: entry ? romeParts(entry.startAt).day : date, startTime: entry ? romeParts(entry.startAt).time : (time || "09:00"),
@@ -233,7 +233,7 @@ export function NewAppointment({ day, time = "", operatorId: defaultOperatorId =
   const { data: me } = useMe();
   const { data: ops } = useAdminOperators();
   const { data: services } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services") });
-  const { data: resources } = useQuery<any[]>({ queryKey: ["admin-resources"], queryFn: () => get("/api/admin/resources") });
+  const { data: resources } = useAdminResources();
   const [q, setQ] = useState("");
   const { data: customers } = useQuery<any>({ queryKey: ["cust-search", q], queryFn: () => get(`/api/admin/customers?q=${encodeURIComponent(q)}&pageSize=10`), enabled: q.length >= 2 });
   const [cust, setCust] = useState<any>(null);

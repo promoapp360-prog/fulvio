@@ -14,7 +14,8 @@ let adminCookie = "", customerCookie = "", originalBoarding: any = null, setting
 const password = crypto.randomBytes(24).toString("base64url");
 
 const affectedTables = ["appointments", "appointment_work_steps", "appointment_events", "agenda_entries", "boarding_requests", "boarding_events",
-  "payments", "users", "dogs", "services", "operators", "operator_services", "operator_shifts", "customer_consents", "audit_log", "login_log"];
+  "payments", "users", "dogs", "services", "operators", "operator_services", "operator_shifts", "customer_consents", "audit_log", "login_log",
+  "email_queue", "notifications"];
 async function fingerprint() {
   const tableHashes = await Promise.all(affectedTables.map(async (name) => {
     const result = await pool.query(`SELECT md5(coalesce(string_agg(md5(row_to_json(t)::text), ',' ORDER BY row_to_json(t)::text), '')) AS hash FROM "${name}" t`);
@@ -206,39 +207,77 @@ try {
   let boardingDay = "";
   for (let offset = 90; offset < 300; offset++) {
     const candidate = addDays(todayRome(), offset);
+    const candidateEnd = addDays(candidate, 2);
     const [overlap] = await db.select({ id: t.boardingRequests.id }).from(t.boardingRequests).where(and(
-      inArray(t.boardingRequests.status, ["confermata", "in_corso"]), lte(t.boardingRequests.startDate, candidate), gte(t.boardingRequests.endDate, candidate),
+      inArray(t.boardingRequests.status, ["confermata", "in_corso"]), lte(t.boardingRequests.startDate, candidateEnd), gte(t.boardingRequests.endDate, candidate),
     )).limit(1);
     if (!overlap) { boardingDay = candidate; break; }
   }
-  assert.ok(boardingDay, "Giorno libero per il test capienza");
-  const boardingInput = (dogId: number, checkInTime: string, checkOutTime: string) => ({
-    customerId: customer.id, dogId, startDate: boardingDay, endDate: boardingDay, checkInTime, checkOutTime, priceCents: 10_000,
+  assert.ok(boardingDay, "Intervallo libero per il test capienza");
+  const boardingEndDay = addDays(boardingDay, 2);
+  const boardingInput = (dogId: number, startDate: string, endDate: string, checkInTime: string, checkOutTime: string) => ({
+    customerId: customer.id, dogId, startDate, endDate, checkInTime, checkOutTime, priceCents: 10_000,
     needs: "test", customerNotes: "", adminNotes: "Fixture sintetica", feedingNotes: "Solo test",
   });
-  const firstBoarding = await call("admin/boarding", "POST", boardingInput(dog.id, "10:00", "12:00"));
-  assert.equal(firstBoarding.status, 201, "Pensione inserita da agenda");
+  const firstBoarding = await call("admin/boarding", "POST", boardingInput(dog.id, boardingDay, boardingEndDay, "10:00", "12:00"));
+  assert.equal(firstBoarding.status, 201, "Soggiorno multi-giorno inserito");
   ids.boardings.push(firstBoarding.data.id);
-  assert.equal((await call("admin/boarding", "POST", boardingInput(dog2.id, "11:00", "13:00"))).status, 409, "Capienza effettiva blocca la sovrapposizione");
-  const adjacentBoarding = await call("admin/boarding", "POST", boardingInput(dog2.id, "12:00", "14:00"));
-  assert.equal(adjacentBoarding.status, 201, "Intervalli consecutivi non sono sovrapposti");
-  ids.boardings.push(adjacentBoarding.data.id);
+  assert.equal(firstBoarding.data.startDate, boardingDay);
+  assert.equal(firstBoarding.data.endDate, boardingEndDay);
+  const overlapDuringStay = await call("admin/boarding", "POST", boardingInput(dog2.id, addDays(boardingDay, 1), addDays(boardingDay, 1), "11:00", "13:00"));
+  assert.equal(overlapDuringStay.status, 409, "Capienza considera la sovrapposizione nel giorno intermedio");
 
-  await db.update(t.boardingRequests).set({ status: "in_corso", actualCheckInAt: new Date() }).where(eq(t.boardingRequests.id, firstBoarding.data.id));
+  const consecutiveBoarding = await call("admin/boarding", "POST", boardingInput(dog2.id, boardingEndDay, addDays(boardingEndDay, 1), "12:00", "14:00"));
+  assert.equal(consecutiveBoarding.status, 201, "Soggiorni consecutivi al cambio giorno non si sovrappongono");
+  ids.boardings.push(consecutiveBoarding.data.id);
+  assert.equal(consecutiveBoarding.data.plannedCheckInAt, romeToDate(boardingEndDay, "12:00").toISOString());
+
+  const blockedMove = await call(`admin/boarding/${consecutiveBoarding.data.id}`, "PATCH", {
+    plannedCheckInDate: addDays(boardingDay, 1), plannedCheckInTime: "11:00",
+    plannedCheckOutDate: addDays(boardingDay, 2), plannedCheckOutTime: "13:00",
+  });
+  assert.equal(blockedMove.status, 409, "Spostamento dentro la permanenza esistente rifiutato per capienza");
+  const allowedMove = await call(`admin/boarding/${consecutiveBoarding.data.id}`, "PATCH", {
+    plannedCheckInDate: addDays(boardingEndDay, 1), plannedCheckInTime: "14:00",
+    plannedCheckOutDate: addDays(boardingEndDay, 2), plannedCheckOutTime: "16:00",
+  });
+  assert.equal(allowedMove.status, 200, "Spostamento verso un intervallo libero accettato");
+  assert.equal(allowedMove.data.startDate, addDays(boardingEndDay, 1), "La data iniziale viene riallineata all’orario pianificato");
+  assert.equal(allowedMove.data.endDate, addDays(boardingEndDay, 2), "La data finale viene riallineata all’orario pianificato");
+  assert.equal(allowedMove.data.plannedCheckInAt, romeToDate(addDays(boardingEndDay, 1), "14:00").toISOString());
+
+  const releasedSlot = await call("admin/boarding", "POST", boardingInput(dog3.id, boardingEndDay, addDays(boardingEndDay, 1), "12:00", "14:00"));
+  assert.equal(releasedSlot.status, 201, "Spostando un soggiorno, la capienza viene liberata nell’intervallo precedente");
+  ids.boardings.push(releasedSlot.data.id);
+
+  const actualCheckInAt = romeToDate(boardingDay, "10:07");
+  await db.update(t.boardingRequests).set({ status: "in_corso", actualCheckInAt }).where(eq(t.boardingRequests.id, firstBoarding.data.id));
+  const [deposit] = await db.insert(t.payments).values({
+    boardingId: firstBoarding.data.id, customerId: customer.id, kind: "acconto", amountCents: 2_000,
+    method: "contanti", status: "pagato", paidAt: romeToDate(boardingDay, "10:08"),
+    note: "Pagamento sintetico di test", createdBy: admin.id,
+  }).returning();
+  assert.ok(deposit.id);
   const requestKey = crypto.randomUUID();
   const finishInput = {
-    checkoutDate: boardingDay, checkoutTime: "13:00", extras: [{ name: "Extra sintetico", priceCents: 500 }],
-    amountCents: 10_500, method: "contanti", note: "Collaudo sintetico, nessun incasso reale", requestKey,
+    checkoutDate: boardingEndDay, checkoutTime: "12:00", extras: [{ name: "Extra sintetico", priceCents: 500 }],
+    amountCents: 2_500, method: "contanti", note: "Collaudo sintetico, nessun incasso reale", requestKey,
   };
   const finished = await call(`admin/boarding/${firstBoarding.data.id}/finish`, "POST", finishInput);
   assert.equal(finished.status, 200, "Chiusura guidata e pagamento registrato");
   assert.equal(finished.data.boarding.priceCents, 10_500);
+  assert.equal(new Date(finished.data.boarding.actualCheckInAt).toISOString(), actualCheckInAt.toISOString());
+  assert.equal(new Date(finished.data.boarding.actualCheckOutAt).toISOString(), romeToDate(boardingEndDay, "12:00").toISOString());
   assert.equal(finished.data.duplicate, false);
+  const completedList = await call("admin/boarding");
+  const completedBoarding = completedList.data.find((item: any) => item.id === firstBoarding.data.id);
+  assert.equal(completedBoarding.paidCents, 4_500, "Acconto e saldo sintetici conteggiati");
+  assert.equal(completedBoarding.outstandingCents, 6_000, "Residuo calcolato sul totale comprensivo degli extra");
   const repeated = await call(`admin/boarding/${firstBoarding.data.id}/finish`, "POST", finishInput);
   assert.equal(repeated.status, 200);
   assert.equal(repeated.data.duplicate, true);
   const payments = await db.select({ id: t.payments.id }).from(t.payments).where(eq(t.payments.boardingId, firstBoarding.data.id));
-  assert.equal(payments.length, 1, "Un solo pagamento anche dopo richiesta ripetuta");
+  assert.equal(payments.length, 2, "Nessun pagamento duplicato dopo richiesta ripetuta");
 } catch (error) {
   runError = error;
 } finally {

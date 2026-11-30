@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Upload, Search, Plus, Trash2, History } from "lucide-react";
+import { Download, Upload, Search, Plus, Trash2, History, QrCode, Copy, ExternalLink } from "lucide-react";
 import { PageTitle, Spinner, Empty, Tabs, Pager, Field, Check, ErrorBox, MoneyInput, Modal, useToast } from "@/components/ui";
 import ResourceManager from "@/components/ResourceManager";
-import { api, get, put, patch } from "@/lib/api";
+import { api, get, put, patch, post } from "@/lib/api";
 import { useMe, can } from "@/lib/auth";
 import { fmtDateTime, fmtDate } from "@/lib/format";
 import { euro, PAYMENT_MODES, WEEKDAYS } from "@shared/constants";
@@ -223,13 +223,14 @@ function Contacts() {
   const [mkt, setMkt] = useState("");
   const [edit, setEdit] = useState<any>(null);
   const [hist, setHist] = useState<any[] | null>(null);
+  const [share, setShare] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
   const [source, setSource] = useState("");
   const { data, isLoading } = useQuery<any>({ queryKey: ["privacy", page, q, mkt], queryFn: () => get(`/api/admin/privacy-contacts?page=${page}&q=${encodeURIComponent(q)}${mkt ? `&marketingStatus=${mkt}` : ""}`) });
   const upload = async (file: File) => {
-    if (!confirm("Importare il file? In questa fase non vanno importati contatti reali senza informativa: usa solo file di prova o dati già raccolti con l'applicativo privacy.")) { if (ref.current) ref.current.value = ""; return; }
-    const fd = new FormData(); fd.append("file", file); fd.append("source", source || "import_csv");
-    try { const r = await api("/api/admin/privacy-contacts/import", { form: fd }); toast(`Nuovi ${r.imported}, aggiornati ${r.updated}, collegati a clienti ${r.linked}, scartati ${r.skipped}`); qc.invalidateQueries({ queryKey: ["privacy"] }); }
+    if (!confirm("Importare il file? Il file non prova la presa visione né il consenso marketing. Le possibili corrispondenze saranno segnalate e non collegate automaticamente.")) { if (ref.current) ref.current.value = ""; return; }
+    const fd = new FormData(); fd.append("file", file); fd.append("source", source || "import_file");
+    try { const r = await api("/api/admin/privacy-contacts/import", { form: fd }); toast(`Nuovi ${r.imported}, aggiornati per ID esterno ${r.updated}, duplicati da verificare ${r.duplicates}, scartati ${r.skipped}`); qc.invalidateQueries({ queryKey: ["privacy"] }); }
     catch (e: any) { toast(e.message, "err"); } finally { if (ref.current) ref.current.value = ""; }
   };
   const save = async () => {
@@ -237,26 +238,37 @@ function Contacts() {
     try { await patch(`/api/admin/privacy-contacts/${edit.id}`, { privacyStatus: edit.privacyStatus, privacyVersion: edit.privacyVersion || null, marketingStatus: edit.marketingStatus, consentProof: edit.consentProof || null }); toast("Contatto aggiornato"); setEdit(null); qc.invalidateQueries({ queryKey: ["privacy"] }); }
     catch (e) { setErr(e); }
   };
+  const createShareLink = async (contact: any) => {
+    try {
+      const result = await post(`/api/admin/privacy-contacts/${contact.id}/share-link`, {});
+      setShare({ ...result, contactId: contact.id, contactName: `${contact.firstName || ""} ${contact.lastName || ""}`.trim() });
+    } catch (e: any) { toast(e.message || "Non è stato possibile creare il link", "err"); }
+  };
+  const revokeShareLink = async () => {
+    if (!share?.contactId || !confirm("Revocare il link e il QR attuale?")) return;
+    try { await post(`/api/admin/privacy-contacts/${share.contactId}/share-link/revoke`, {}); toast("Link revocato"); setShare(null); qc.invalidateQueries({ queryKey: ["privacy"] }); }
+    catch (e: any) { toast(e.message || "Non è stato possibile revocare il link", "err"); }
+  };
   return (
     <div>
       <div className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-        <b>Predisposizione.</b> Questa sezione è pronta a ricevere i contatti raccolti in futuro dall'applicativo privacy di PromoApp (rubrica WhatsApp Business). I contatti importati <b>non sono mai autorizzati al marketing in automatico</b>: un consenso dichiarato nel file resta “da verificare” finché non viene registrata la prova.
+        <b>Gestione contatti e preferenze.</b> I file importati non provano automaticamente informativa o consenso: il marketing resta <b>non autorizzato</b> finché la persona non sceglie separatamente. Puoi generare per ogni contatto un link/QR personale alla presa visione.
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative max-w-xs flex-1"><Search size={16} className="absolute left-3 top-2.5 text-slate-400" /><input className="input pl-9" placeholder="Cerca nome, email, telefono" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
         <select className="input w-48" value={mkt} onChange={(e) => { setMkt(e.target.value); setPage(1); }}><option value="">Tutti i consensi</option>{Object.entries(MKT_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
         <a href="/api/admin/privacy-contacts/export.csv" className="btn-outline btn-sm"><Download size={14} /> Esporta</a>
         <input className="input w-44" placeholder="Provenienza (es. whatsapp)" value={source} onChange={(e) => setSource(e.target.value)} />
-        <input ref={ref} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-        <button className="btn-outline btn-sm" onClick={() => ref.current?.click()}><Upload size={14} /> Importa CSV</button>
+        <input ref={ref} type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        <button className="btn-outline btn-sm min-h-10" onClick={() => ref.current?.click()}><Upload size={14} /> Importa CSV/XLSX</button>
       </div>
-      <p className="mb-3 text-xs text-slate-500">Colonne riconosciute: <code>id_esterno; nome; cognome; email; telefono; stato_informativa; versione_informativa; data_presa_visione; consenso_marketing; data_consenso; fonte; prova_consenso</code>. Duplicati riconosciuti per id esterno, email e telefono.</p>
+      <p className="mb-3 text-xs text-slate-500">Colonne riconosciute: <code>id_esterno; nome; cognome; email; telefono; consenso_marketing; fonte</code>. L’ID esterno con la stessa provenienza consente un aggiornamento; corrispondenze per email/telefono e duplicati nel file richiedono verifica manuale. Nessun account o consenso viene creato automaticamente.</p>
       {isLoading ? <Spinner /> : !data?.rows?.length ? <Empty>Nessun contatto importato.</Empty> : (
         <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Nome</th><th>Contatti</th><th>Provenienza</th><th>Informativa</th><th>Marketing</th><th>Cliente</th><th /></tr></thead>
           <tbody>{data.rows.map((c: any) => <tr key={c.id}><td>{c.firstName} {c.lastName}{c.externalId && <span className="block text-xs text-slate-400">id {c.externalId}</span>}</td><td className="text-xs">{c.email}<br />{c.phone}</td><td className="text-xs">{c.source}<br />{fmtDate(c.importedAt)}</td>
             <td className="text-xs">{PRIVACY_STATUS[c.privacyStatus]}{c.privacyVersion && ` v${c.privacyVersion}`}{c.privacySeenAt && <span className="block">{fmtDate(c.privacySeenAt)}</span>}</td>
             <td className="text-xs">{MKT_STATUS[c.marketingStatus]}{c.revokedAt && <span className="block text-red-600">revocato {fmtDate(c.revokedAt)}</span>}</td><td>{c.linkedUserId ? "✓" : "—"}</td>
-            <td className="whitespace-nowrap"><button className="btn-ghost btn-sm" onClick={() => { setErr(null); setEdit({ ...c }); }}>Gestisci</button><button className="btn-ghost btn-sm" title="Storico" onClick={async () => setHist(await get(`/api/admin/privacy-contacts/${c.id}/history`))}><History size={14} /></button></td></tr>)}</tbody></table></div>
+            <td className="whitespace-nowrap"><button className="btn-ghost btn-sm" onClick={() => { setErr(null); setEdit({ ...c }); }}>Gestisci</button><button className="btn-ghost btn-sm" title="Storico" onClick={async () => setHist(await get(`/api/admin/privacy-contacts/${c.id}/history`))}><History size={14} /></button><button className="btn-ghost btn-sm" title={c.hasShareLink ? "Rigenera link e QR" : "Crea link e QR"} onClick={() => void createShareLink(c)}><QrCode size={14} /> QR</button></td></tr>)}</tbody></table></div>
       )}
       {data && <Pager page={page} pageSize={data.pageSize} total={data.total} onPage={setPage} />}
       {data?.imports?.length > 0 && <div className="mt-6"><h3 className="mb-2 font-bold">Registro importazioni</h3>
@@ -276,6 +288,18 @@ function Contacts() {
       </Modal>
       <Modal open={!!hist} onClose={() => setHist(null)} title="Storico modifiche">
         {hist && (hist.length ? <ul className="space-y-2 text-sm">{hist.map((h) => <li key={h.id} className="rounded-xl bg-slate-50 p-2"><b>{fmtDateTime(h.createdAt)}</b><pre className="mt-1 whitespace-pre-wrap text-xs text-slate-600">{JSON.stringify(h.changes, null, 1)}</pre></li>)}</ul> : <Empty>Nessuna modifica.</Empty>)}
+      </Modal>
+      <Modal open={!!share} onClose={() => setShare(null)} title={`Link privacy${share?.contactName ? ` · ${share.contactName}` : ""}`}>
+        {share && <div className="space-y-4 text-center">
+          <p className="text-sm text-slate-600">Link personale non indovinabile. Rigenerandolo, quello precedente non funzionerà più.</p>
+          <img className="mx-auto h-64 w-64 max-w-full rounded-xl border bg-white p-2" src={share.qrDataUrl} alt="QR personale per l'informativa privacy" />
+          <p className="break-all rounded-xl bg-slate-50 p-3 text-left text-xs">{share.url}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button className="btn-outline min-h-11" onClick={() => { void navigator.clipboard?.writeText(share.url).then(() => toast("Link copiato")).catch(() => toast("Copia manualmente il link", "err")); }}><Copy size={14} /> Copia link</button>
+            <a className="btn-outline min-h-11" href={share.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Apri</a>
+            <button className="btn-outline min-h-11 text-red-700" onClick={() => void revokeShareLink()}>Revoca link</button>
+          </div>
+        </div>}
       </Modal>
     </div>
   );

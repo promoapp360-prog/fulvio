@@ -30,6 +30,7 @@ export async function priceItems(tx: any, items: ItemInput[], opts: { onlineOnly
       productId: p.id, variantId: v?.id ?? null, serviceId: null,
       itemType: "product", category: "Shop", lineDiscountCents: 0,
       name: v ? `${p.name} – ${v.name}` : p.name, qty: i.qty, unitPriceCents: unit,
+      unitCostCentsSnapshot: v?.costCents ?? p.costCents ?? null,
     };
   });
   return { lines, subtotal, pointsBase };

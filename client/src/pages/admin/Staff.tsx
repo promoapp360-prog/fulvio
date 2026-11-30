@@ -15,7 +15,8 @@ export function Worklogs() {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: me } = useMe();
-  const manager = me?.role === "admin" || can(me ?? null, "personale");
+  const manager = me?.role === "admin" || (me?.role === "manager" && can(me ?? null, "personale"));
+  const financialAdmin = me?.role === "admin";
   const { data: ops } = useAdminOperators();
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(todayISO());
@@ -29,7 +30,7 @@ export function Worklogs() {
   const save = async () => {
     setErr(null);
     const body: any = { operatorId: Number(edit.operatorId), workDate: edit.workDate, clockIn: edit.clockIn, clockOut: edit.clockOut || null, breakMin: Number(edit.breakMin || 0), note: edit.note || null };
-    if (manager && edit.hourlyRateCents != null) body.hourlyRateCents = edit.hourlyRateCents;
+    if (financialAdmin && edit.hourlyRateCents != null) body.hourlyRateCents = edit.hourlyRateCents;
     if (edit.id && edit.correctionNote) body.correctionNote = edit.correctionNote;
     try { if (edit.id) await patch(`/api/admin/worklogs/${edit.id}`, body); else await post("/api/admin/worklogs", body); toast("Registrazione salvata"); setEdit(null); qc.invalidateQueries({ queryKey: ["worklogs"] }); }
     catch (e) { setErr(e); }
@@ -52,23 +53,23 @@ export function Worklogs() {
       {isLoading ? <Spinner /> : (
         <>
           <div className="mb-5 grid gap-3 sm:grid-cols-3">{data.summary.map((s: any) => (
-            <div key={s.operatorId} className="card"><p className="font-bold">{s.name}</p><p className="text-sm text-slate-600">{s.days} giornate · {mins(s.minutes)}</p><p className="text-xl font-extrabold text-brand-navy">{euro(s.amountCents)}</p>{s.unsettledCents > 0 && <p className="text-xs text-amber-600">non ancora liquidato {euro(s.unsettledCents)}</p>}</div>
+            <div key={s.operatorId} className="card"><p className="font-bold">{s.name}</p><p className="text-sm text-slate-600">{s.days} giornate · {mins(s.minutes)}</p>{financialAdmin && <><p className="text-xl font-extrabold text-brand-navy">{euro(s.amountCents)}</p>{s.unsettledCents > 0 && <p className="text-xs text-amber-600">non ancora liquidato {euro(s.unsettledCents)}</p>}</>}</div>
           ))}</div>
           {!data.rows.length ? <Empty>Nessuna registrazione nel periodo.</Empty> : (
             <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-              <table className="table-dp"><thead><tr><th>Data</th><th>Operatore</th><th>Entrata</th><th>Uscita</th><th>Pausa</th><th>Effettivo</th><th>Compenso</th><th>Note</th><th /></tr></thead>
+              <table className="table-dp"><thead><tr><th>Data</th><th>Operatore</th><th>Entrata</th><th>Uscita</th><th>Pausa</th><th>Effettivo</th>{financialAdmin && <th>Compenso</th>}<th>Note</th><th /></tr></thead>
                 <tbody>{data.rows.map((w: any) => (
                   <tr key={w.id}>
 
                     <td>{fmtDay(w.workDate)}</td><td>{w.operatorName}</td><td>{w.clockIn}</td><td>{w.clockOut || <span className="text-amber-600">in corso</span>}</td><td>{w.breakMin}′</td><td>{mins(w.effectiveMin)}{w.rawMin !== w.effectiveMin && w.clockOut && <span className="block text-[10px] text-slate-400">reali {mins(w.rawMin)}</span>}</td>
-                    <td>{euro(w.amountCents)}{w.paid ? <span className="badge ml-1 bg-green-100 text-green-700">pagato</span> : w.settlementId ? <span className="badge ml-1 bg-sky-100 text-sky-700">liquidato</span> : null}</td>
+                    {financialAdmin && <td>{euro(w.amountCents)}{w.paid ? <span className="badge ml-1 bg-green-100 text-green-700">pagato</span> : w.settlementId ? <span className="badge ml-1 bg-sky-100 text-sky-700">liquidato</span> : null}</td>}
                     <td className="text-xs">{w.note}{w.corrected && <span className="block text-amber-700">Corretto: {w.correctionNote}</span>}</td>
                     <td>{!w.settlementId && <button className="btn-ghost btn-sm" onClick={() => { setErr(null); setEdit({ ...w, correctionNote: "" }); }}><Pencil size={14} /></button>}</td>
                   </tr>
                 ))}</tbody></table>
             </div>
           )}
-          <p className="mt-3 text-xs text-slate-500">Il pagamento si gestisce in <a href="/admin/compensi" className="underline">Compensi collaboratori</a> (liquidazione settimanale del sabato).</p>
+          {financialAdmin && <p className="mt-3 text-xs text-slate-500">Il pagamento si gestisce in <a href="/admin/compensi" className="underline">Compensi collaboratori</a> (liquidazione settimanale del sabato).</p>}
         </>
       )}
       <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.id ? "Modifica registrazione" : "Registra ore"}>
@@ -80,7 +81,7 @@ export function Worklogs() {
               <Field label="Entrata"><input type="time" className="input" required value={edit.clockIn} onChange={(e) => setEdit({ ...edit, clockIn: e.target.value })} /></Field>
               <Field label="Uscita"><input type="time" className="input" value={edit.clockOut || ""} onChange={(e) => setEdit({ ...edit, clockOut: e.target.value })} /></Field>
               <Field label="Pause (minuti)"><input type="number" min={0} className="input" value={edit.breakMin} onChange={(e) => setEdit({ ...edit, breakMin: e.target.value })} /></Field>
-              {manager && <Field label="Tariffa oraria" hint="Vuoto = tariffa dell'operatore"><MoneyInput value={edit.hourlyRateCents} onChange={(v) => setEdit({ ...edit, hourlyRateCents: v })} /></Field>}
+              {financialAdmin && <Field label="Tariffa oraria" hint="Vuoto = tariffa dell'operatore"><MoneyInput value={edit.hourlyRateCents} onChange={(v) => setEdit({ ...edit, hourlyRateCents: v })} /></Field>}
               <Field label="Note" className="sm:col-span-2"><input className="input" value={edit.note || ""} onChange={(e) => setEdit({ ...edit, note: e.target.value })} /></Field>
               {edit.id && manager && <Field label="Motivo della correzione" className="sm:col-span-2" hint="Obbligatorio per modificare una giornata chiusa"><input className="input" value={edit.correctionNote} onChange={(e) => setEdit({ ...edit, correctionNote: e.target.value })} /></Field>}
             </div>

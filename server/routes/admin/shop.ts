@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, asc, desc, eq, gte, sql, lte, inArray, or, ilike, ne } from "drizzle-orm";
 import { db } from "../../db";
 import { products, productVariants, productCategories, suppliers, stockMovements, orders, orderItems, users, boardingRequests, boardingEvents, dogs, payments, services } from "../../../shared/schema";
-import { requirePerm } from "../../auth";
+import { requirePerm, requireAdmin } from "../../auth";
 import { crud } from "../../crud";
 import { audit } from "../../services/audit";
 import { notifyUser } from "../../services/notify";
@@ -52,11 +52,30 @@ r.use("/categories", crud({
   beforeSave: (d) => (d.name ? { ...d, slug: slugify(d.name) } : d),
 }));
 
+r.use("/products", (req, res, next) => {
+  if (req.user?.role === "admin") return next();
+  if (["POST", "PATCH"].includes(req.method) && Object.prototype.hasOwnProperty.call(req.body || {}, "costCents")) {
+    return res.status(403).json({ error: "Il costo d'acquisto è modificabile solo dall'Admin." });
+  }
+  const send = res.json.bind(res);
+  res.json = ((payload: any) => {
+    const clean = (row: any) => {
+      if (!row || typeof row !== "object") return row;
+      const { costCents: _privateCost, ...rest } = row;
+      return rest;
+    };
+    if (Array.isArray(payload)) return send(payload.map(clean));
+    if (payload && Array.isArray(payload.rows)) return send({ ...payload, rows: payload.rows.map(clean) });
+    return send(clean(payload));
+  }) as typeof res.json;
+  next();
+});
+
 r.use("/products", crud({
   table: products, entity: "product", perm: "shop", search: ["name", "sku", "barcode", "category"], filters: ["category", "supplierId", "active", "isFood"],
   order: [{ col: "name", dir: "asc" }],
   schema: z.object({
-    name: z.string().trim().min(1).max(160), category: z.string().trim().min(1).max(80), description: zOptStr(5000),
+    name: z.string().trim().min(1).max(160), category: z.string().trim().min(1).max(80), brand: zOptStr(120), description: zOptStr(5000),
     priceCents: z.number().int().min(0), salePriceCents: z.number().int().min(0).nullable().optional(), costCents: z.number().int().min(0).nullable().optional(),
     vatRate: z.coerce.number().min(0).max(30).default(22).transform(String), sku: zOptStr(60), barcode: zOptStr(60),
     minStock: z.number().int().min(0).default(0), supplierId: z.number().int().positive().nullable().optional(), imageUrl: zOptStr(500),
@@ -71,15 +90,18 @@ r.use("/products", crud({
 
 // varianti (taglia, gusto, formato…) con giacenza propria
 r.get("/products/:id/variants", requirePerm("shop", "magazzino"), h(async (req, res) => {
-  res.json(await db.select().from(productVariants).where(eq(productVariants.productId, id(req.params.id))).orderBy(asc(productVariants.sortOrder), asc(productVariants.id)));
+  const rows = await db.select().from(productVariants).where(eq(productVariants.productId, id(req.params.id))).orderBy(asc(productVariants.sortOrder), asc(productVariants.id));
+  res.json(req.user!.role === "admin" ? rows : rows.map(({ costCents: _cost, ...row }) => row));
 }));
-const variantSchema = z.object({ name: z.string().trim().min(1).max(120), sku: zOptStr(60), priceCents: z.number().int().min(0).nullable().optional(), minStock: z.number().int().min(0).default(0), active: z.boolean().default(true), sortOrder: z.coerce.number().int().default(0) });
+const variantSchema = z.object({ name: z.string().trim().min(1).max(120), sku: zOptStr(60), priceCents: z.number().int().min(0).nullable().optional(), costCents: z.number().int().min(0).nullable().optional(), minStock: z.number().int().min(0).default(0), active: z.boolean().default(true), sortOrder: z.coerce.number().int().default(0) });
 r.post("/products/:id/variants", requirePerm("shop"), h(async (req, res) => {
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "costCents")) throw new HttpError(403, "Il costo della variante è visibile e modificabile solo dall'Admin.");
   const [v] = await db.insert(productVariants).values({ ...variantSchema.parse(req.body), productId: id(req.params.id) }).returning();
   await audit(req, "create", "product_variant", v.id);
   res.status(201).json(v);
 }));
 r.patch("/variants/:id", requirePerm("shop"), h(async (req, res) => {
+  if (req.user!.role !== "admin" && Object.prototype.hasOwnProperty.call(req.body || {}, "costCents")) throw new HttpError(403, "Il costo della variante è visibile e modificabile solo dall'Admin.");
   const [v] = await db.update(productVariants).set(variantSchema.partial().parse(req.body)).where(eq(productVariants.id, id(req.params.id))).returning();
   if (!v) throw new HttpError(404, "Variante non trovata");
   res.json(v);
@@ -128,7 +150,7 @@ r.get("/stock/low", requirePerm("magazzino", "shop"), h(async (_req, res) => {
 }));
 
 /** Inventario completo (CSV, Excel o PDF). */
-r.get("/stock/inventory", requirePerm("magazzino"), h(async (req, res) => {
+r.get("/stock/inventory", requireAdmin, h(async (req, res) => {
   const rows = (await db.execute(sql`select p.name as prodotto, coalesce(v.name, '') as variante, coalesce(v.sku, p.sku) as sku, p.category as categoria,
       coalesce(v.stock, p.stock) as giacenza, coalesce(v.min_stock, p.min_stock) as scorta_minima, coalesce(v.price_cents, p.sale_price_cents, p.price_cents) as prezzo,
       p.cost_cents as costo, coalesce(v.stock, p.stock) * coalesce(p.cost_cents, 0) as valore
@@ -148,7 +170,7 @@ r.get("/stock/export.csv", requirePerm("magazzino"), (req, res) => res.redirect(
 r.use("/suppliers", crud({
   table: suppliers, entity: "supplier", perm: "magazzino", search: ["name", "contact", "email"], order: [{ col: "name", dir: "asc" }],
   schema: z.object({
-    name: z.string().trim().min(1).max(160), contact: zOptStr(120), email: zOptStr(255), phone: zOptStr(40),
+    name: z.string().trim().min(1).max(160), category: zOptStr(80), contact: zOptStr(120), email: zOptStr(255), phone: zOptStr(40),
     vatNumber: zOptStr(20), address: zOptStr(255), notes: zOptStr(4000), active: z.boolean().default(true),
   }),
 }));
@@ -485,8 +507,7 @@ r.patch("/boarding/:id", requirePerm("pensione"), h(async (req, res) => {
   if (checkInGiven && (!d.plannedCheckInDate || !d.plannedCheckInTime)) throw new HttpError(400, "Per pianificare l’ingresso indica data e ora.");
   if (checkOutGiven && (!d.plannedCheckOutDate || !d.plannedCheckOutTime)) throw new HttpError(400, "Per pianificare l’uscita indica data e ora.");
   const b = await db.transaction(async (tx) => {
-    const [before] = await tx.select({ plannedCheckInAt: boardingRequests.plannedCheckInAt, plannedCheckOutAt: boardingRequests.plannedCheckOutAt })
-      .from(boardingRequests).where(eq(boardingRequests.id, bid)).for("update");
+    const [before] = await tx.select().from(boardingRequests).where(eq(boardingRequests.id, bid)).for("update");
     if (!before) throw new HttpError(404, "Richiesta non trovata");
     const patch: any = { ...d, updatedAt: new Date() };
     if (checkInGiven) { patch.plannedCheckInAt = romeToDate(d.plannedCheckInDate!, d.plannedCheckInTime!); delete patch.plannedCheckInDate; delete patch.plannedCheckInTime; }
@@ -494,6 +515,20 @@ r.patch("/boarding/:id", requirePerm("pensione"), h(async (req, res) => {
     const finalCheckIn = patch.plannedCheckInAt ?? before.plannedCheckInAt;
     const finalCheckOut = patch.plannedCheckOutAt ?? before.plannedCheckOutAt;
     if (finalCheckIn && finalCheckOut && finalCheckOut <= finalCheckIn) throw new HttpError(400, "L’uscita pianificata deve seguire l’ingresso.");
+    if (checkInGiven || checkOutGiven) {
+      const fallbackInterval = boardingInterval(before.startDate, before.endDate, before.plannedCheckInAt, before.plannedCheckOutAt);
+      const effectiveCheckIn = finalCheckIn ?? fallbackInterval.startAt;
+      const effectiveCheckOut = finalCheckOut ?? fallbackInterval.endAt;
+      if (["confermata", "in_corso"].includes(before.status)) {
+        const settings = await getSettings();
+        if (settings.boarding.capacityDogs != null) {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"boarding-capacity"}))`);
+          await assertBoardingCapacity(tx, { startAt: effectiveCheckIn, endAt: effectiveCheckOut }, settings.boarding.capacityDogs, bid);
+        }
+      }
+      patch.startDate = dateToRome(effectiveCheckIn).day;
+      patch.endDate = dateToRome(effectiveCheckOut).day;
+    }
     const [updated] = await tx.update(boardingRequests).set(patch).where(eq(boardingRequests.id, bid)).returning();
     return updated;
   });

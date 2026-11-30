@@ -360,6 +360,7 @@ export const appointmentEvents = pgTable("appointment_events", {
 export const suppliers = pgTable("suppliers", {
   id: serial("id").primaryKey(),
   name: varchar("name", { length: 160 }).notNull(),
+  category: varchar("category", { length: 80 }),
   contact: varchar("contact", { length: 120 }),
   email: varchar("email", { length: 255 }),
   phone: varchar("phone", { length: 40 }),
@@ -375,6 +376,7 @@ export const products = pgTable("products", {
   name: varchar("name", { length: 160 }).notNull(),
   slug: varchar("slug", { length: 180 }).notNull(),
   category: varchar("category", { length: 80 }).notNull().default("Accessori"),
+  brand: varchar("brand", { length: 120 }),
   description: text("description"),
   priceCents: integer("price_cents").notNull().default(0),
   salePriceCents: integer("sale_price_cents"),
@@ -492,6 +494,7 @@ export const orderItems = pgTable("order_items", {
   name: varchar("name", { length: 160 }).notNull(),
   qty: integer("qty").notNull(),
   unitPriceCents: integer("unit_price_cents").notNull(),
+  unitCostCentsSnapshot: integer("unit_cost_cents_snapshot"),
   lineDiscountCents: integer("line_discount_cents").notNull().default(0),
 });
 
@@ -508,6 +511,7 @@ export const payments = pgTable("payments", {
   status: varchar("status", { length: 20 }).notNull().default("pagato"),
   provider: varchar("provider", { length: 30 }),
   providerRef: varchar("provider_ref", { length: 255 }),
+  providerIntentRef: varchar("provider_intent_ref", { length: 255 }),
   checkoutUrl: text("checkout_url"),
   reason: varchar("reason", { length: 160 }),
   paidAt: ts("paid_at"),
@@ -735,6 +739,9 @@ export const privacyContacts = pgTable("privacy_contacts", {
   marketingConsentAt: ts("marketing_consent_at"),
   consentProof: text("consent_proof"),
   revokedAt: ts("revoked_at"),
+  shareTokenHash: varchar("share_token_hash", { length: 64 }),
+  shareTokenIssuedAt: ts("share_token_issued_at"),
+  shareTokenRevokedAt: ts("share_token_revoked_at"),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
@@ -857,6 +864,7 @@ export const productVariants = pgTable("product_variants", {
   name: varchar("name", { length: 120 }).notNull(),
   sku: varchar("sku", { length: 60 }),
   priceCents: integer("price_cents"),
+  costCents: integer("cost_cents"),
   stock: integer("stock").notNull().default(0),
   minStock: integer("min_stock").notNull().default(0),
   active: boolean("active").notNull().default(true),
@@ -931,6 +939,77 @@ export const oneSignalMessages = pgTable("onesignal_messages", {
   scheduledAt: ts("scheduled_at"),
   error: text("error"),
   createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+/** Spese e acquisti registrati dall'Admin; i movimenti di magazzino restano in stock_movements. */
+export const expenses = pgTable("expenses", {
+  id: serial("id").primaryKey(),
+  description: varchar("description", { length: 240 }).notNull(),
+  category: varchar("category", { length: 80 }).notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  expenseDate: date("expense_date").notNull(),
+  dueDate: date("due_date"),
+  status: varchar("status", { length: 16 }).notNull().default("da_pagare"),
+  paidAt: date("paid_at"),
+  paymentMethod: varchar("payment_method", { length: 30 }),
+  documentNumber: varchar("document_number", { length: 120 }),
+  attachmentStorageKey: varchar("attachment_storage_key", { length: 255 }),
+  supplierId: integer("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
+  operatorId: integer("operator_id").references(() => operators.id, { onDelete: "set null" }),
+  sourceType: varchar("source_type", { length: 20 }).notNull().default("manual"),
+  notes: text("notes"),
+  requestKey: uuid("request_key").notNull().unique(),
+  payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
+  occurrenceKey: varchar("occurrence_key", { length: 120 }),
+  createdBy: integer("created_by").references(() => users.id),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+export const recurringExpenseTemplates = pgTable("recurring_expense_templates", {
+  id: serial("id").primaryKey(),
+  description: varchar("description", { length: 240 }).notNull(),
+  category: varchar("category", { length: 80 }).notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  frequency: varchar("frequency", { length: 12 }).notNull().default("mensile"),
+  monthOfYear: integer("month_of_year"),
+  dayOfMonth: integer("day_of_month").notNull().default(1),
+  startDate: date("start_date").notNull(),
+  endDate: date("end_date"),
+  supplierId: integer("supplier_id").references(() => suppliers.id, { onDelete: "set null" }),
+  operatorId: integer("operator_id").references(() => operators.id, { onDelete: "set null" }),
+  notes: text("notes"),
+  active: boolean("active").notNull().default(true),
+  createdBy: integer("created_by").references(() => users.id),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+/** Snapshot dei costi e quantità fatturati: non si ricalcolano se il catalogo cambia. */
+export const expenseItems = pgTable("expense_items", {
+  id: serial("id").primaryKey(),
+  expenseId: integer("expense_id").notNull().references(() => expenses.id, { onDelete: "cascade" }),
+  productId: integer("product_id").notNull().references(() => products.id),
+  variantId: integer("variant_id").references(() => productVariants.id),
+  productNameSnapshot: varchar("product_name_snapshot", { length: 220 }).notNull(),
+  quantity: integer("quantity").notNull(),
+  unitCostCents: integer("unit_cost_cents").notNull(),
+  lineTotalCents: integer("line_total_cents").notNull(),
+});
+
+/** Regole informative non applicate automaticamente finché l'Admin non le definisce. */
+export const operatorCostProfiles = pgTable("operator_cost_profiles", {
+  id: serial("id").primaryKey(),
+  operatorId: integer("operator_id").notNull().unique().references(() => operators.id, { onDelete: "cascade" }),
+  mode: varchar("mode", { length: 20 }).notNull().default("non_configurato"),
+  fixedAmountCents: integer("fixed_amount_cents"),
+  hourlyRateCents: integer("hourly_rate_cents"),
+  percentageBasisPoints: integer("percentage_basis_points"),
+  extraCents: integer("extra_cents"),
+  serviceRates: jsonb("service_rates").$type<Record<string, number>>().notNull().default({}),
+  calculationEnabled: boolean("calculation_enabled").notNull().default(false),
+  note: text("note"),
+  updatedBy: integer("updated_by").references(() => users.id),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 

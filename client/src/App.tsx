@@ -9,6 +9,7 @@ import { ServiziPage, ToelettaturaPage, SelfServicePage, PensionePage, FidelityP
 import { LoginPage, RegisterPage, ForgotPage, ResetPage, ForceChangePasswordPage, VerifyEmailPage } from "@/pages/public/Auth";
 import { useMe } from "@/lib/auth";
 import { logoutOneSignal } from "@/lib/onesignal";
+import PrivacyConsentPage from "@/pages/public/PrivacyConsent";
 
 // aree riservate caricate a parte: il sito pubblico resta leggero
 const BookingPage = lazy(() => import("@/pages/public/Booking"));
@@ -61,6 +62,7 @@ export default function App() {
               <Route path="/verifica-email" component={VerifyEmailPage} />
               <Route path="/installa-app"><CmsPage slug="installa-app" mascot="welcome" fallbackTitle="Installa l'app" /></Route>
               <Route path="/privacy-policy"><CmsPage slug="privacy-policy" fallbackTitle="Privacy Policy" /></Route>
+              <Route path="/privacy-consent/:token">{(params) => <PrivacyConsentPage token={params.token} />}</Route>
               <Route path="/cookie-policy"><CmsPage slug="cookie-policy" fallbackTitle="Cookie Policy" /></Route>
               <Route path="/condizioni-del-servizio"><CmsPage slug="condizioni-del-servizio" fallbackTitle="Condizioni del servizio" /></Route>
               <Route path="/account"><AccountArea /></Route>
