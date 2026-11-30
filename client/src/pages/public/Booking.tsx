@@ -17,10 +17,10 @@ import PushPreferences from "@/components/PushPreferences";
 type Draft = {
   dogId: number; serviceIds: number[]; date: string; time: string; shedding: string; knots: string;
   notes: string; alternativeAvailability: string; boarding: boolean; startDate: string; endDate: string; needs: string;
-  requestKey: string;
+  requestKey: string; preferredOperatorId: number | null;
 };
 const fresh = (): Draft => ({ dogId: 0, serviceIds: [], date: "", time: "", shedding: "", knots: "", notes: "",
-  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID() });
+  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID(), preferredOperatorId: null });
 const title = "Richiedi la prenotazione online";
 const successText = "Richiesta inviata! L'appuntamento è confermato solo dopo la risposta del salone.";
 
@@ -53,6 +53,7 @@ function RegisteredBooking({ me }: { me: any }) {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [step]);
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setD(old => ({ ...old, [key]: value }));
+  useEffect(() => { if (settings && !settings.booking?.allowCustomerOperatorChoice && d.preferredOperatorId) update("preferredOperatorId", null); }, [settings?.booking?.allowCustomerOperatorChoice]);
   useEffect(() => { if (!success) try { sessionStorage.setItem(storageKey, JSON.stringify(d)); } catch { /* Il form rimane comunque in memoria. */ } }, [d, storageKey, success]);
   useEffect(() => { if (!d.dogId && dogs?.length === 1) update("dogId", dogs[0].id); }, [dogs, d.dogId]);
   const dog = dogs?.find(pet => pet.id === d.dogId);
@@ -61,9 +62,9 @@ function RegisteredBooking({ me }: { me: any }) {
     .sort((a, b) => Number(isStripping(a)) - Number(isStripping(b))), [services, dog]);
   const selected = catalog.filter(service => d.serviceIds.includes(service.id));
   const serviceKey = [...d.serviceIds].sort((a, b) => a - b).join(",");
-  const availability = useQuery<{ slots: string[]; durationMin: number; estimatedPriceCents: number; serviceIds: number[] }>({
-    queryKey: ["booking-availability", d.dogId, serviceKey, d.date],
-    queryFn: () => get(`/api/account/booking-availability?dogId=${d.dogId}&serviceIds=${serviceKey}&date=${d.date}`),
+  const availability = useQuery<{ slots: string[]; operatorsBySlot: Record<string, number[]>; operators: { id: number; name: string }[]; durationMin: number; estimatedPriceCents: number; serviceIds: number[] }>({
+    queryKey: ["booking-availability", d.dogId, serviceKey, d.date, d.preferredOperatorId],
+    queryFn: () => get(`/api/account/booking-availability?dogId=${d.dogId}&serviceIds=${serviceKey}&date=${d.date}${settings?.booking?.allowCustomerOperatorChoice && d.preferredOperatorId ? `&preferredOperatorId=${d.preferredOperatorId}` : ""}`),
     enabled: dogComplete && !!serviceKey && !!d.date && !success, staleTime: 0, retry: false,
   });
   const validServices = selected.length > 0 && selected.length === d.serviceIds.length;
@@ -86,6 +87,7 @@ function RegisteredBooking({ me }: { me: any }) {
       // permette inoltre di recuperare una risposta persa senza creare doppioni.
       const result = await post("/api/account/appointments", {
         dogId: d.dogId, serviceIds: d.serviceIds, date: d.date, time: d.time,
+        preferredOperatorId: settings?.booking?.allowCustomerOperatorChoice ? d.preferredOperatorId : null,
         coatSheddingToday: d.shedding === "si", coatKnotsToday: d.knots === "si", notes: d.notes,
         alternativeAvailability: d.alternativeAvailability, requestKey: d.requestKey,
         ...(d.boarding ? { boarding: { startDate: d.startDate, endDate: d.endDate, needs: d.needs } } : {}),
@@ -122,9 +124,17 @@ function RegisteredBooking({ me }: { me: any }) {
         </>}
       </section>}
       {step === 2 && <section className="card space-y-5"><h2 className="text-xl font-bold">2. Scegli giorno ed ora</h2>
-        <p className="text-sm text-slate-600">Gli orari tengono conto dei servizi scelti, della taglia, dei turni e delle competenze effettive. L'operatore sarà assegnato dal salone.</p>
+         <p className="text-sm text-slate-600">Gli orari tengono conto dei servizi scelti, della taglia, dei turni e delle competenze effettive. La conferma resta sempre al salone.</p>
         <BookingCalendar value={d.date} min={todayISO()} max={addDaysISO(todayISO(), settings?.booking?.maxDaysAhead || 60)} onChange={date => setD(old => ({ ...old, date, time: "" }))} />
-        {!!d.date && <div><h3 className="mb-3 font-bold">Orari disponibili · {fmtDay(d.date)}</h3>{availability.isFetching ? <Spinner /> : availability.error ? <ErrorBox error={availability.error} /> : !availability.data?.slots.length ? <p className="rounded-xl bg-slate-50 p-4 text-sm">Non ci sono orari compatibili in questo giorno. Scegli un'altra data.</p> : <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">{availability.data.slots.map(time => <button type="button" key={time} aria-pressed={d.time === time} className={`min-h-12 rounded-xl border font-bold ${d.time === time ? "bg-brand-navy text-white" : "border-sky-200 text-brand-navy hover:bg-brand-sky"}`} onClick={() => update("time", time)}>{time}</button>)}</div>}</div>}
+         {!!d.date && settings?.booking?.allowCustomerOperatorChoice && !!availability.data?.operators?.length && <Field label="Preferenza operatore (facoltativa)">
+           <select className="input min-h-12" value={d.preferredOperatorId || ""} onChange={e => setD(old => ({ ...old, preferredOperatorId: Number(e.target.value) || null, time: "" }))}>
+             <option value="">Nessuna preferenza</option>{availability.data.operators.map(op => <option key={op.id} value={op.id}>{op.name}</option>)}
+           </select>
+            <p className="mt-1 text-xs text-slate-600">Se non scegli, le singole fasi vengono abbinate alle competenze e agli orari disponibili.</p>
+         </Field>}
+          {!!d.date && settings?.booking?.allowCustomerOperatorChoice && availability.data && !availability.data.operators?.length && <p className="rounded-xl bg-brand-sky p-3 text-sm text-brand-navy">Per questa combinazione il sistema assegna automaticamente ogni fase a un operatore abilitato e disponibile.</p>}
+          {!!d.date && !settings?.booking?.allowCustomerOperatorChoice && availability.data && <p className="text-xs text-slate-600">Gli operatori vengono abbinati automaticamente alle singole fasi secondo competenze e disponibilità reali.</p>}
+         {!!d.date && <div><h3 className="mb-3 font-bold">Orari disponibili · {fmtDay(d.date)}</h3>{availability.isFetching ? <Spinner /> : availability.error ? <ErrorBox error={availability.error} /> : !availability.data?.slots.length ? <p className="rounded-xl bg-slate-50 p-4 text-sm">Non ci sono orari compatibili in questo giorno. Scegli un'altra data.</p> : <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">{availability.data.slots.map(time => <button type="button" key={time} aria-pressed={d.time === time} className={`min-h-12 rounded-xl border font-bold ${d.time === time ? "bg-brand-navy text-white" : "border-sky-200 text-brand-navy hover:bg-brand-sky"}`} onClick={() => update("time", time)}>{time}</button>)}</div>}</div>}
         <div className="flex gap-3"><button className="btn-outline min-h-12" onClick={() => setStep(1)}>Indietro</button><button className="btn-primary min-h-12 flex-1" disabled={!d.time || availability.isFetching || !availability.data?.slots.includes(d.time)} onClick={() => { setError(null); setStep(3); }}>Continua</button></div>
       </section>}
       {step === 3 && <form className="card space-y-4" onSubmit={e => { e.preventDefault(); setError(null); setStep(4); }}>
@@ -141,6 +151,7 @@ function RegisteredBooking({ me }: { me: any }) {
         <dl className="grid min-w-0 gap-3 break-words text-sm"><div><dt className="text-slate-500">Cliente ed animale</dt><dd className="font-semibold">{me.firstName} {me.lastName} · {dog?.name}</dd></div>
           <div><dt className="text-slate-500">Servizi richiesti</dt><dd className="font-semibold">{selected.map(service => service.name).join(", ")}</dd></div>
           <div><dt className="text-slate-500">Quando</dt><dd className="font-semibold">{fmtDay(d.date)} alle {d.time}</dd></div>
+           {d.preferredOperatorId && <div><dt className="text-slate-500">Preferenza operatore</dt><dd className="font-semibold">{availability.data?.operators.find(op => op.id === d.preferredOperatorId)?.name || "Indicata"}</dd></div>}
           <div><dt className="text-slate-500">Durata indicativa</dt><dd>{availability.data?.durationMin} minuti{(d.knots === "si" || d.shedding === "si") && " · da verificare dal salone"}</dd></div>
           <div><dt className="text-slate-500">Prezzo indicativo</dt><dd>{(availability.data?.estimatedPriceCents || 0) > 0 ? `${euro(availability.data!.estimatedPriceCents)} · soggetto alla conferma del salone` : "Preventivo da definire con il salone"}{d.boarding && " (pensione esclusa)"}</dd></div>
           <div><dt className="text-slate-500">Informazioni del giorno</dt><dd>Muta: {d.shedding === "si" ? "sì" : "no"} · Nodi: {d.knots === "si" ? "sì" : "no"}</dd></div>

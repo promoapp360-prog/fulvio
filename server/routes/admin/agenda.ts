@@ -1,18 +1,19 @@
 import { Router } from "express";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, lt, sql, isNotNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, gt, inArray, lt, sql, isNotNull, or } from "drizzle-orm";
 import { db } from "../../db";
-import { appointments, appointmentEvents, appointmentPhotos, dogs, guestBookings, guestBookingEvents, guestCustomers, guestDogs, operators, services, users, payments } from "../../../shared/schema";
+import { appointments, appointmentEvents, appointmentPhotos, appointmentWorkSteps, agendaEntries, dogs, guestBookings, guestBookingEvents, guestCustomers, guestDogs, operators, operatorServices, resources, services, users, payments } from "../../../shared/schema";
 import { requirePerm, hasPerm } from "../../auth";
 import { applyAction, logEvent, paidTotal } from "../../services/appointments";
-import { assertSlotFree, quote, operatorSlots, availability, compatibleOperatorsForServices } from "../../services/availability";
+import { assertSlotFree, assertResourceSlotFree, lockOperatorDay, lockResourceDay, quote, operatorSlots, availability, compatibleOperatorsForServices } from "../../services/availability";
 import { notifyUser } from "../../services/notify";
 import { notifyAppointmentConfirmed } from "../../services/appointment-mail";
 import { cancelOneSignalAppointmentReminder, scheduleOneSignalReminder } from "../../services/onesignal";
 import { audit } from "../../services/audit";
 import { h, HttpError, id, zDay, zTime, zOptStr } from "../../util";
-import { romeToDate, addDays, fmtRome } from "../../time";
+import { romeToDate, addDays, dateToRome, fmtRome } from "../../time";
 import { readStored } from "../../services/storage";
+import { sequenceWorkSteps } from "../../../shared/agenda-workflow";
 
 const r = Router();
 // A proposal reserves its proposed time, not the superseded original time.
@@ -54,10 +55,91 @@ r.get("/appointments", requirePerm("agenda_view"), h(async (req, res) => {
   if (req.user!.role === "operator" && !(req.user!.permissions || []).some((p) => p === "richieste" || p === "agenda_edit")) {
     const [me] = await db.select().from(operators).where(eq(operators.userId, req.user!.id));
     conds.push(eq(appointments.operatorId, me?.id ?? -1));
-  } else if (q.operatorId) conds.push(eq(planningOperatorId, q.operatorId));
+  } else if (q.operatorId) {
+    const workForOperator = db.select({ appointmentId: appointmentWorkSteps.appointmentId }).from(appointmentWorkSteps)
+      .where(eq(appointmentWorkSteps.operatorId, q.operatorId));
+    const operatorFilter = or(eq(planningOperatorId, q.operatorId), inArray(appointments.id, workForOperator));
+    if (operatorFilter) conds.push(operatorFilter);
+  }
   if (!q.all) conds.push(inArray(appointments.status, ["richiesta", "in_valutazione", "proposta", "confermata", "attesa_pagamento", "completata", "assente"]));
   const rows = await joined().where(and(...conds)).orderBy(asc(planningStartAt));
-  res.json(rows.map(row => ({ ...row, serviceName: row.servicePriceSnapshot?.map((s: any) => s.name).filter(Boolean).join(", ") || row.serviceName })));
+  const ids = rows.map((row) => row.id);
+  const steps = ids.length ? await db.select({
+    step: appointmentWorkSteps, serviceName: services.name, operatorName: operators.name, operatorColor: operators.color, resourceName: resources.name,
+  }).from(appointmentWorkSteps).innerJoin(services, eq(services.id, appointmentWorkSteps.serviceId))
+    .leftJoin(operators, eq(operators.id, appointmentWorkSteps.operatorId)).leftJoin(resources, eq(resources.id, appointmentWorkSteps.resourceId))
+    .where(inArray(appointmentWorkSteps.appointmentId, ids)).orderBy(asc(appointmentWorkSteps.sortOrder)) : [];
+  res.json(rows.map(row => {
+    const workSteps = steps.filter((x) => x.step.appointmentId === row.id)
+      .map((x) => ({ ...x.step, serviceName: x.serviceName, operatorName: x.operatorName, operatorColor: x.operatorColor, resourceName: x.resourceName }));
+    return {
+      ...row,
+      serviceName: row.servicePriceSnapshot?.map((s: any) => s.name).filter(Boolean).join(", ") || row.serviceName,
+      operatorName: row.operatorName || [...new Set(workSteps.map((step) => step.operatorName).filter(Boolean))].join(" → "),
+      workSteps,
+    };
+  }));
+}));
+
+/** Note e blocchi visibili nel planning, con intervalli espressi nell'ora locale di Roma. */
+r.get("/agenda-entries", requirePerm("agenda_view"), h(async (req, res) => {
+  const q = z.object({ from: zDay, to: zDay }).parse(req.query);
+  const from = romeToDate(q.from, "00:00");
+  const to = romeToDate(addDays(q.to, 1), "00:00");
+  const rows = await db.select({
+    entry: agendaEntries, operatorName: operators.name, resourceName: resources.name,
+  }).from(agendaEntries).leftJoin(operators, eq(operators.id, agendaEntries.operatorId))
+    .leftJoin(resources, eq(resources.id, agendaEntries.resourceId))
+    .where(and(lt(agendaEntries.startAt, to), gte(agendaEntries.endAt, from)))
+    .orderBy(asc(agendaEntries.startAt));
+  res.json(rows.map((x) => ({ ...x.entry, operatorName: x.operatorName, resourceName: x.resourceName })));
+}));
+
+const agendaEntrySchema = z.object({
+  kind: z.enum(["nota", "blocco"]), title: z.string().trim().min(1).max(120), notes: zOptStr(2000),
+  operatorId: z.number().int().positive().nullable().optional(), resourceId: z.number().int().positive().nullable().optional(),
+  date: zDay, startTime: zTime, endTime: zTime, blocksAvailability: z.boolean().default(false),
+});
+
+r.post("/agenda-entries", requirePerm("agenda_edit"), h(async (req, res) => {
+  const d = agendaEntrySchema.parse(req.body);
+  if (d.endTime <= d.startTime) throw new HttpError(400, "L’orario di fine deve essere successivo all’inizio.");
+  const block = d.kind === "blocco";
+  const [entry] = await db.insert(agendaEntries).values({
+    kind: d.kind, title: d.title, notes: d.notes || null,
+    operatorId: d.operatorId || null, resourceId: d.resourceId || null,
+    startAt: romeToDate(d.date, d.startTime), endAt: romeToDate(d.date, d.endTime),
+    blocksAvailability: block || d.blocksAvailability, createdBy: req.user!.id,
+  }).returning();
+  await audit(req, block ? "agenda_block_create" : "agenda_note_create", "agenda_entry", entry.id, d);
+  res.status(201).json(entry);
+}));
+
+r.patch("/agenda-entries/:id", requirePerm("agenda_edit"), h(async (req, res) => {
+  const eid = id(req.params.id);
+  const d = agendaEntrySchema.partial().parse(req.body);
+  const [before] = await db.select().from(agendaEntries).where(eq(agendaEntries.id, eid));
+  if (!before) throw new HttpError(404, "Voce di agenda non trovata.");
+  if (!!d.date !== !!d.startTime || !!d.date !== !!d.endTime) throw new HttpError(400, "Per cambiare l'orario indica data, inizio e fine.");
+  if (d.endTime && d.startTime && d.endTime <= d.startTime) throw new HttpError(400, "L’orario di fine deve essere successivo all’inizio.");
+  const patch: any = { ...d, updatedAt: new Date() };
+  if (d.kind === "blocco") patch.blocksAvailability = true;
+  if (d.date && d.startTime && d.endTime) {
+    patch.startAt = romeToDate(d.date, d.startTime);
+    patch.endAt = romeToDate(d.date, d.endTime);
+    delete patch.date; delete patch.startTime; delete patch.endTime;
+  }
+  const [entry] = await db.update(agendaEntries).set(patch).where(eq(agendaEntries.id, eid)).returning();
+  await audit(req, "agenda_entry_update", "agenda_entry", eid, d);
+  res.json(entry);
+}));
+
+r.delete("/agenda-entries/:id", requirePerm("agenda_edit"), h(async (req, res) => {
+  const eid = id(req.params.id);
+  const [entry] = await db.delete(agendaEntries).where(eq(agendaEntries.id, eid)).returning();
+  if (!entry) throw new HttpError(404, "Voce di agenda non trovata.");
+  await audit(req, "agenda_entry_delete", "agenda_entry", eid, { kind: entry.kind });
+  res.json({ ok: true });
 }));
 
 /** Coda richieste da gestire */
@@ -67,7 +149,20 @@ r.get("/requests", requirePerm("richieste"), h(async (req, res) => {
     ? or(inArray(appointments.status, ["richiesta", "in_valutazione", "proposta", "attesa_pagamento"]), isNotNull(appointments.changeRequest))
     : eq(appointments.status, status as any);
   const rows = await joined().where(cond).orderBy(asc(appointments.startAt)).limit(200);
-  res.json(rows.map(row => ({ ...row, serviceName: row.servicePriceSnapshot?.map((s: any) => s.name).filter(Boolean).join(", ") || row.serviceName })));
+  const ids = rows.map((row) => row.id);
+  const steps = ids.length ? await db.select({
+    step: appointmentWorkSteps, serviceName: services.name, operatorName: operators.name, resourceName: resources.name,
+  }).from(appointmentWorkSteps).innerJoin(services, eq(services.id, appointmentWorkSteps.serviceId))
+    .leftJoin(operators, eq(operators.id, appointmentWorkSteps.operatorId)).leftJoin(resources, eq(resources.id, appointmentWorkSteps.resourceId))
+    .where(inArray(appointmentWorkSteps.appointmentId, ids)).orderBy(asc(appointmentWorkSteps.sortOrder)) : [];
+  res.json(rows.map((row) => {
+    const workSteps = steps.filter((item) => item.step.appointmentId === row.id)
+      .map((item) => ({ ...item.step, serviceName: item.serviceName, operatorName: item.operatorName, resourceName: item.resourceName }));
+    return {
+      ...row, serviceName: row.servicePriceSnapshot?.map((s: any) => s.name).filter(Boolean).join(", ") || row.serviceName,
+      operatorName: row.operatorName || [...new Set(workSteps.map((step) => step.operatorName).filter(Boolean))].join(" → "), workSteps,
+    };
+  }));
 }));
 
 /** Ospiti: archivio separato, nessun account o scheda appuntamento fittizia. */
@@ -111,18 +206,113 @@ r.get("/appointments/:id", requirePerm("agenda_view"), h(async (req, res) => {
   const aid = id(req.params.id);
   const [a] = await joined().where(eq(appointments.id, aid));
   if (!a) throw new HttpError(404, "Non trovato");
-  const [events, pays, [dog]] = await Promise.all([
+  const [events, pays, [dog], workSteps] = await Promise.all([
     db.select({ e: appointmentEvents, actor: sql<string>`${users.firstName} || ' ' || ${users.lastName}` }).from(appointmentEvents)
       .leftJoin(users, eq(users.id, appointmentEvents.actorId)).where(eq(appointmentEvents.appointmentId, aid)).orderBy(asc(appointmentEvents.id)),
     db.select().from(payments).where(eq(payments.appointmentId, aid)).orderBy(asc(payments.createdAt)),
     db.select().from(dogs).where(eq(dogs.id, a.dogId)),
+    db.select({
+      step: appointmentWorkSteps, serviceName: services.name, operatorName: operators.name, operatorColor: operators.color, resourceName: resources.name,
+    }).from(appointmentWorkSteps).innerJoin(services, eq(services.id, appointmentWorkSteps.serviceId))
+      .leftJoin(operators, eq(operators.id, appointmentWorkSteps.operatorId)).leftJoin(resources, eq(resources.id, appointmentWorkSteps.resourceId))
+      .where(eq(appointmentWorkSteps.appointmentId, aid)).orderBy(asc(appointmentWorkSteps.sortOrder)),
   ]);
   const [extra] = await db.select({ treatmentNotes: appointments.treatmentNotes, cancelReason: appointments.cancelReason, cancelledAt: appointments.cancelledAt, cancelledBy: appointments.cancelledBy, lateCancel: appointments.lateCancel })
     .from(appointments).where(eq(appointments.id, aid));
   const requestedIds=a.requestedServiceIds?.length?a.requestedServiceIds:[a.serviceId];
   const requestedServices=a.servicePriceSnapshot?.length?a.servicePriceSnapshot.map((s:any)=>({...s,id:s.serviceId})):
     await db.select({id:services.id,name:services.name}).from(services).where(inArray(services.id,requestedIds));
-  res.json({ ...a, ...extra, requestedServices, dog, events: events.map((x) => ({ ...x.e, actor: x.actor })), payments: pays, paidCents: await paidTotal(aid) });
+  res.json({ ...a, ...extra, requestedServices, dog, workSteps: workSteps.map((x) => ({ ...x.step, serviceName: x.serviceName, operatorName: x.operatorName, operatorColor: x.operatorColor, resourceName: x.resourceName })), events: events.map((x) => ({ ...x.e, actor: x.actor })), payments: pays, paidCents: await paidTotal(aid) });
+}));
+
+async function assertResourceFree(tx: any, resourceId: number, startAt: Date, endAt: Date, excludeAppointmentId: number) {
+  try {
+    await assertResourceSlotFree(tx, resourceId, startAt, endAt, excludeAppointmentId);
+  } catch (error: any) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(409, error?.message || "La postazione non è disponibile.");
+  }
+}
+
+async function lockAssignedSlots(tx: any, phases: Array<{ operatorId?: number | null; resourceId?: number | null; startAt: Date }>) {
+  const operatorLocks = [...new Map(phases.filter((phase) => phase.operatorId).map((phase) => {
+    const day = dateToRome(phase.startAt).day;
+    return [`${day}:${phase.operatorId}`, { id: phase.operatorId!, day }];
+  })).values()].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id);
+  const resourceLocks = [...new Map(phases.filter((phase) => phase.resourceId).map((phase) => {
+    const day = dateToRome(phase.startAt).day;
+    return [`${day}:${phase.resourceId}`, { id: phase.resourceId!, day }];
+  })).values()].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id);
+  for (const lock of operatorLocks) await lockOperatorDay(tx, lock.id, lock.day);
+  for (const lock of resourceLocks) await lockResourceDay(tx, lock.id, lock.day);
+}
+
+/** Imposta le fasi sequenziali di un appuntamento e verifica competenze, turni, assenze e risorse. */
+r.put("/appointments/:id/work-steps", requirePerm("agenda_edit"), h(async (req, res) => {
+  const aid = id(req.params.id);
+  const items = z.array(z.object({
+    serviceId: z.number().int().positive(), operatorId: z.number().int().positive().nullable().optional(),
+    resourceId: z.number().int().positive().nullable().optional(), durationMin: z.number().int().min(5).max(600),
+    priceCents: z.number().int().min(0).nullable().optional(),
+  })).min(1).max(20).parse(req.body.steps);
+  const totalMin = items.reduce((sum, item) => sum + item.durationMin, 0);
+  if (totalMin > 600) throw new HttpError(400, "La durata complessiva supera il limite consentito.");
+  const result = await db.transaction(async (tx) => {
+    const [appointment] = await tx.select().from(appointments).where(eq(appointments.id, aid)).for("update");
+    if (!appointment) throw new HttpError(404, "Appuntamento non trovato.");
+    if (["completata", "annullata", "rifiutata", "assente"].includes(appointment.status)) throw new HttpError(400, "Non puoi modificare le fasi di un appuntamento chiuso.");
+    const start = appointment.startAt;
+    const scheduled = sequenceWorkSteps(start, items);
+    await lockAssignedSlots(tx, scheduled);
+    const rows: any[] = [];
+    const priceSnapshot: any[] = [];
+    for (const phase of scheduled) {
+      const item = phase;
+      const sortOrder = phase.sortOrder;
+      const operatorId = item.operatorId ?? null;
+      const resourceId = item.resourceId ?? null;
+      if (!operatorId && !resourceId) throw new HttpError(400, "Ogni fase deve avere un operatore o una postazione.");
+      const [service] = await tx.select().from(services).where(eq(services.id, item.serviceId));
+      if (!service || !service.active) throw new HttpError(400, "Una delle prestazioni selezionate non è attiva.");
+      priceSnapshot.push({
+        serviceId: service.id, name: service.name, category: service.category, species: service.species,
+        pricingType: service.pricingType, priceCents: item.priceCents ?? null, priceMaxCents: null,
+        percentageBasisPoints: null, durationMin: item.durationMin, priceRuleId: null,
+        size: null, coatType: null, coatLength: null, priceFrom: false, supplements: [],
+      });
+      const phaseStart = phase.startAt;
+      const end = phase.endAt;
+      if (dateToRome(phaseStart).day !== dateToRome(new Date(end.getTime() - 1)).day) throw new HttpError(400, "Le fasi devono restare nella stessa giornata.");
+      if (operatorId) {
+        const [link] = await tx.select({ operatorId: operatorServices.operatorId }).from(operatorServices)
+          .innerJoin(operators, eq(operators.id, operatorServices.operatorId))
+          .where(and(eq(operatorServices.operatorId, operatorId), eq(operatorServices.serviceId, item.serviceId), eq(operators.active, true)));
+        if (!link) throw new HttpError(400, `${service.name}: l’operatore scelto non è abilitato a questa prestazione.`);
+        await assertSlotFree(tx, operatorId, phaseStart, item.durationMin, aid);
+      }
+      if (resourceId) {
+        const [resource] = await tx.select().from(resources).where(and(eq(resources.id, resourceId), eq(resources.active, true)));
+        if (!resource) throw new HttpError(400, "La postazione selezionata non è attiva.");
+        await assertResourceFree(tx, resourceId, phaseStart, end, aid);
+      }
+      rows.push({ appointmentId: aid, sortOrder, serviceId: item.serviceId, operatorId, resourceId, startAt: phaseStart, endAt: end,
+        durationMin: item.durationMin, priceCents: item.priceCents ?? null, serviceNameSnapshot: service.name });
+    }
+    await tx.delete(appointmentWorkSteps).where(eq(appointmentWorkSteps.appointmentId, aid));
+    await tx.insert(appointmentWorkSteps).values(rows);
+    const totalPrice = items.every((x) => x.priceCents != null) ? items.reduce((sum, x) => sum + (x.priceCents || 0), 0) : null;
+    const [updated] = await tx.update(appointments).set({
+      serviceId: items[0].serviceId, requestedServiceIds: [...new Set(items.map((x) => x.serviceId))],
+      operatorId: null, reservedOperatorId: null, resourceId: null,
+      startAt: start, endAt: new Date(start.getTime() + totalMin * 60_000), durationMin: totalMin,
+      estimatedPriceCents: totalPrice, finalPriceCents: totalPrice, servicePriceSnapshot: priceSnapshot,
+      updatedAt: new Date(),
+    }).where(eq(appointments.id, aid)).returning();
+    await logEvent(tx, aid, req.user!.id, "fasi_lavoro_aggiornate", appointment.status, appointment.status, { count: rows.length, durationMin: totalMin });
+    return updated;
+  });
+  await audit(req, "appointment_work_steps_update", "appointment", aid, { count: items.length });
+  res.json(result);
 }));
 
 const actionSchema = z.object({
@@ -163,6 +353,7 @@ r.patch("/appointments/:id", requirePerm("agenda_edit"), h(async (req, res) => {
     const [a] = await tx.select().from(appointments).where(eq(appointments.id, aid)).for("update");
     if (!a) throw new HttpError(404, "Non trovato");
     if (d.expectedUpdatedAt && new Date(d.expectedUpdatedAt).getTime() !== a.updatedAt.getTime()) throw new HttpError(409, "L’appuntamento è stato aggiornato: riaprilo prima di riprovare.");
+    const workSteps = await tx.select().from(appointmentWorkSteps).where(eq(appointmentWorkSteps.appointmentId, aid)).orderBy(asc(appointmentWorkSteps.sortOrder));
     const start = d.date && d.time ? romeToDate(d.date, d.time) : a.startAt;
     const op = d.operatorId ?? a.operatorId ?? a.reservedOperatorId;
     const dur = d.durationMin ?? a.durationMin;
@@ -170,10 +361,29 @@ r.patch("/appointments/:id", requirePerm("agenda_edit"), h(async (req, res) => {
     const active = ["richiesta", "in_valutazione", "proposta", "confermata", "attesa_pagamento"].includes(a.status);
     if (timingChanged && active) {
       if (a.status === "proposta") throw new HttpError(400, "Per cambiare una proposta usa «Proponi questo orario» o confermala esplicitamente.");
-      if (!op) throw new HttpError(400, "Scegli un operatore abilitato per verificare l’orario");
-      if (!(await compatibleOperatorsForServices(a.requestedServiceIds?.length ? a.requestedServiceIds : [a.serviceId], false, tx)).some((o: any) => o.id === op))
-        throw new HttpError(400, "L’operatore deve essere abilitato a tutti i servizi richiesti");
-      if (!d.force) await assertSlotFree(tx, op, start, dur, a.id);
+      if (workSteps.length) {
+        if (d.operatorId !== undefined || (d.durationMin !== undefined && d.durationMin !== a.durationMin))
+          throw new HttpError(400, "Questo appuntamento ha fasi sequenziali: modifica gli operatori e le durate dal riquadro «Fasi di lavorazione».");
+        const delta = start.getTime() - a.startAt.getTime();
+        const movedPhases = workSteps.map((phase) => ({ ...phase, startAt: new Date(phase.startAt.getTime() + delta), endAt: new Date(phase.endAt.getTime() + delta) }));
+        if (delta) await lockAssignedSlots(tx, movedPhases);
+        if (delta) for (const phase of movedPhases) {
+          const phaseStart = phase.startAt;
+          const phaseEnd = phase.endAt;
+          if (dateToRome(phaseStart).day !== dateToRome(new Date(phaseEnd.getTime() - 1)).day) throw new HttpError(400, "Le fasi devono restare nella stessa giornata.");
+          if (phase.operatorId) await assertSlotFree(tx, phase.operatorId, phaseStart, phase.durationMin, aid);
+          if (phase.resourceId) await assertResourceFree(tx, phase.resourceId, phaseStart, phaseEnd, aid);
+        }
+        if (delta) for (const phase of movedPhases) {
+          await tx.update(appointmentWorkSteps).set({ startAt: phase.startAt, endAt: phase.endAt }).where(eq(appointmentWorkSteps.id, phase.id));
+        }
+      }
+      if (!workSteps.length) {
+        if (!op) throw new HttpError(400, "Scegli un operatore abilitato per verificare l’orario");
+        if (!(await compatibleOperatorsForServices(a.requestedServiceIds?.length ? a.requestedServiceIds : [a.serviceId], false, tx)).some((o: any) => o.id === op))
+          throw new HttpError(400, "L’operatore deve essere abilitato a tutti i servizi richiesti");
+        if (!d.force) await assertSlotFree(tx, op, start, dur, a.id);
+      }
     }
     const patch: any = {
       startAt: start, endAt: new Date(start.getTime() + dur * 60_000), durationMin: dur, updatedAt: new Date(),
@@ -208,20 +418,31 @@ r.patch("/appointments/:id", requirePerm("agenda_edit"), h(async (req, res) => {
 r.post("/appointments", requirePerm("agenda_edit"), h(async (req, res) => {
   const d = z.object({
     customerId: z.number().int().positive(), dogId: z.number().int().positive(), serviceId: z.number().int().positive(),
-    operatorId: z.number().int().positive(), date: zDay, time: zTime, durationMin: z.number().int().min(5).max(600).optional(),
+    operatorId: z.number().int().positive().nullable().optional(), resourceId: z.number().int().positive().nullable().optional(),
+    date: zDay, time: zTime, durationMin: z.number().int().min(5).max(600).optional(),
     finalPriceCents: z.number().int().min(0).nullable().optional(), adminNotes: zOptStr(4000), force: z.boolean().optional(), notify: z.boolean().optional(),
   }).parse(req.body);
   if (d.force && req.user!.role !== "admin") throw new HttpError(403, "Solo l'amministratore può autorizzare sovrapposizioni");
+  if (!d.operatorId && !d.resourceId) throw new HttpError(400, "Scegli un operatore o una postazione.");
   const [dog] = await db.select().from(dogs).where(and(eq(dogs.id, d.dogId), eq(dogs.ownerId, d.customerId)));
   if (!dog) throw new HttpError(400, "Il cane non appartiene al cliente selezionato");
   const qt = await quote(d.serviceId, dog);
   const dur = d.durationMin ?? qt.durationMin;
   const start = romeToDate(d.date, d.time);
   const a = await db.transaction(async (tx) => {
-    if (!d.force) await assertSlotFree(tx, d.operatorId, start, dur);
+    const end = new Date(start.getTime() + dur * 60_000);
+    if (d.operatorId) {
+      if (!(await compatibleOperatorsForServices([d.serviceId], false, tx)).some((o: any) => o.id === d.operatorId)) throw new HttpError(400, "L’operatore non è abilitato alla prestazione selezionata.");
+      if (!d.force) await assertSlotFree(tx, d.operatorId, start, dur);
+    }
+    if (d.resourceId) {
+      if (!d.force) await assertResourceFree(tx, d.resourceId, start, end, 0);
+      const [resource] = await tx.select().from(resources).where(and(eq(resources.id, d.resourceId), eq(resources.active, true)));
+      if (!resource) throw new HttpError(400, "La postazione selezionata non è attiva.");
+    }
     const [x] = await tx.insert(appointments).values({
-      customerId: d.customerId, dogId: d.dogId, serviceId: d.serviceId, operatorId: d.operatorId, startAt: start,
-      endAt: new Date(start.getTime() + dur * 60_000), durationMin: dur, status: "confermata", estimatedPriceCents: qt.estimatedPriceCents,
+      customerId: d.customerId, dogId: d.dogId, serviceId: d.serviceId, operatorId: d.operatorId || null, resourceId: d.resourceId || null, startAt: start,
+      endAt: end, durationMin: dur, status: "confermata", estimatedPriceCents: qt.estimatedPriceCents,
       finalPriceCents: d.finalPriceCents ?? null, adminNotes: d.adminNotes, allowOverlap: !!d.force, source: "salone", paymentMode: "negozio",
     }).returning();
     await logEvent(tx, x.id, req.user!.id, "creato_dal_salone", null, "confermata", { force: !!d.force });

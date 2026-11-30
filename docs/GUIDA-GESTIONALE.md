@@ -7,7 +7,7 @@ Username `Admin`, password temporanea impostata nei Secrets (`ADMIN_INITIAL_PASS
 
 ## Lavoro quotidiano
 - **Dashboard** – appuntamenti di oggi, richieste da confermare, incassi del giorno e del mese, pensione, ordini, scorte basse, email non consegnate.
-- **Agenda** – vista giorno (colonne per operatore), settimana, mese, filtrabile per operatore; i colori indicano lo stato. "Nuovo appuntamento" per le prenotazioni prese al telefono o in negozio. Sovrapposizioni e orari fuori turno solo con autorizzazione dell'amministratore.
+- **Agenda** – vista giorno (colonne per operatore), settimana, mese, filtrabile per operatore; i colori indicano lo stato. Da uno slot libero puoi inserire un appuntamento, una sessione Self-Service, una pensione oppure una nota/blocco. Le pensioni sono visualizzate sull'intervallo di più giorni e tengono conto della capienza impostata. Gli appuntamenti possono essere suddivisi in fasi consecutive con servizi, durata, prezzo, operatori e postazioni; competenze, turni, pause e conflitti sono verificati prima di salvare o confermare. Le vendite al banco non occupano slot.
 - **Richieste prenotazioni** – ogni richiesta on line resta in attesa finché non la gestisci: *Conferma*, *Proponi questo orario*, *Rifiuta*, cambia operatore/durata/prezzo, *Richiedi pagamento on line*. Annullamenti e assenze richiedono un motivo e restano nello storico ("Annullamenti e assenze").
 - **Completato** – a fine servizio indica prezzo definitivo e note del trattamento: compaiono nello storico del cane e i punti Fidelity vengono accreditati.
 
@@ -30,7 +30,7 @@ Username `Admin`, password temporanea impostata nei Secrets (`ADMIN_INITIAL_PASS
 ## Shop, magazzino, pensione
 - **Prodotti** (categorie, varianti, foto), **Ordini** (on line e vendite al banco), **Magazzino** (carichi, scarichi, rettifiche, inventario, scorte basse), **Fornitori**.
 - Lo shop si attiva da *Contenuti → Home e banner → Shop on line attivo*; finché è spento il sito mostra "Pet Shop – In arrivo".
-- **Pensione casalinga** – accetta, rifiuta, chiedi informazioni o proponi nuove date; nulla viene confermato in automatico.
+- **Pensione casalinga** – accetta, rifiuta, chiedi informazioni o proponi nuove date; nulla viene confermato in automatico. Da un cliente registrato puoi inserire un soggiorno direttamente dall'agenda, indicando ingressi/uscite pianificati, esigenze e alimentazione; i prezzi non vengono stimati se non specificati. Alla fine usa il riepilogo guidato per registrare extra e saldo: un bonifico resta in attesa di verifica.
 
 ## Sito e comunicazioni
 - **Contenuti sito** – pagine, banner, home, logo e mascotte (solo file originali), contatti e orari, self-service, FAQ, immagini.

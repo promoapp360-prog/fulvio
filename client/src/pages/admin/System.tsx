@@ -200,7 +200,10 @@ export function SettingsPage() {
         { key: "payWeekday", label: "Giorno di liquidazione", type: "select", options: WEEKDAYS.map((w, i) => ({ value: i, label: w })) },
       ]} />}
       {tab === "shop" && <ShopSettings />}
-      {tab === "pensione" && <SettingsForm section="boarding" title="Pensione casalinga" fields={[{ key: "info", label: "Informazioni mostrate al cliente", type: "textarea" }]} />}
+      {tab === "pensione" && <SettingsForm section="boarding" title="Pensione casalinga" intro="Il limite è il numero massimo di cani ospitati nello stesso periodo. Lascia il campo vuoto se non vuoi applicare un limite automatico." fields={[
+        { key: "info", label: "Informazioni mostrate al cliente", type: "textarea" },
+        { key: "capacityDogs", label: "Capacità massima (cani contemporaneamente)", type: "number" },
+      ]} />}
       {tab === "accessi" && <LoginLog />}
       {tab === "log" && <AuditLog />}
       {tab === "backup" && <Backup />}

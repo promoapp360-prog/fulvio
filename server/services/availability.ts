@@ -2,7 +2,7 @@
 import { and, eq, gte, inArray, lte, lt, gt, isNull, isNotNull, or, ne, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
-  appointments, operatorAbsences, operatorServices, operatorShifts, operators, services, serviceVariants, serviceSupplements, servicePricingRules,
+  appointments, appointmentWorkSteps, agendaEntries, operatorAbsences, operatorServices, operatorShifts, operators, services, serviceVariants, serviceSupplements, servicePricingRules,
   BLOCKING_STATUSES, guestBookings, type Dog,
 } from "../../shared/schema";
 import { getSettings } from "./settings";
@@ -118,7 +118,8 @@ async function busyIntervals(operatorId: number, day: string, bufferMin: number,
   const rows = await tx.select().from(appointments).where(and(
     inArray(appointments.status, statuses as (typeof appointments.$inferSelect.status)[]),
     or(
-      and(sql`${appointments.status}<>'proposta'`, sql`coalesce(${appointments.operatorId}, ${appointments.reservedOperatorId}) = ${operatorId}`,
+      and(sql`NOT EXISTS (SELECT 1 FROM appointment_work_steps ws WHERE ws.appointment_id = ${appointments.id})`,
+        sql`${appointments.status}<>'proposta'`, sql`coalesce(${appointments.operatorId}, ${appointments.reservedOperatorId}) = ${operatorId}`,
         lt(appointments.startAt, to), gt(appointments.endAt, from)),
       and(eq(appointments.status, "proposta"), eq(appointments.proposedOperatorId, operatorId),
         isNotNull(appointments.proposedStartAt), lt(appointments.proposedStartAt, to),
@@ -126,6 +127,20 @@ async function busyIntervals(operatorId: number, day: string, bufferMin: number,
     ),
     excludeId ? ne(appointments.id, excludeId) : sql`true`,
   ));
+  const steps = await tx.select({ startAt: appointmentWorkSteps.startAt, endAt: appointmentWorkSteps.endAt })
+    .from(appointmentWorkSteps).innerJoin(appointments, eq(appointments.id, appointmentWorkSteps.appointmentId))
+    .where(and(
+      eq(appointmentWorkSteps.operatorId, operatorId),
+      inArray(appointments.status, statuses as (typeof appointments.$inferSelect.status)[]),
+      lt(appointmentWorkSteps.startAt, to), gt(appointmentWorkSteps.endAt, from),
+      excludeId ? ne(appointments.id, excludeId) : sql`true`,
+    ));
+  const blocks = await tx.select({ startAt: agendaEntries.startAt, endAt: agendaEntries.endAt })
+    .from(agendaEntries).where(and(
+      eq(agendaEntries.kind, "blocco"), eq(agendaEntries.blocksAvailability, true),
+      lt(agendaEntries.startAt, to), gt(agendaEntries.endAt, from),
+      or(eq(agendaEntries.operatorId, operatorId), and(isNull(agendaEntries.operatorId), isNull(agendaEntries.resourceId))),
+    ));
   // Il percorso ospite è chiuso: le vecchie richieste non approvate non riservano capacità.
   // Conservare invece gli impegni già confermati per non consentire doppie prenotazioni.
   const guestStatuses = ["confermata"];
@@ -141,7 +156,7 @@ async function busyIntervals(operatorId: number, day: string, bufferMin: number,
     ),
     excludeGuestId ? ne(guestBookings.id, excludeGuestId) : sql`true`,
   ));
-  return [...rows, ...guests].map((r: any) => {
+  return [...rows, ...steps, ...blocks, ...guests].map((r: any) => {
     const guestProposal=r.status==="proposta"&&r.proposedStartAt;
     const start=guestProposal?r.proposedStartAt:r.startAt;
     const end=guestProposal?new Date(start.getTime()+r.durationMin*60_000):r.endAt;
@@ -161,6 +176,23 @@ export async function operatorSlots(operatorId: number, day: string, durationMin
   if (!work.length) return [];
   const busy = await busyIntervals(operatorId, day, s.booking.bufferMin, opts.excludeId, s.booking.requestBlocksSlot, tx, opts.excludeGuestId);
   return freeSlots(work, busy, durationMin, grid).map(fromMin);
+}
+
+/** Predica riusabile per verificare molte fasi nello stesso giorno senza ripetere query di turni e conflitti. */
+export async function operatorAvailabilityWindow(operatorId: number, day: string, tx: any = db, excludeId?: number) {
+  const settings = await getSettings();
+  const [work, busy] = await Promise.all([
+    workingIntervals(operatorId, day, tx),
+    busyIntervals(operatorId, day, settings.booking.bufferMin, excludeId, settings.booking.requestBlocksSlot, tx),
+  ]);
+  return {
+    canFit(startAt: Date, durationMin: number) {
+      const local = dateToRome(startAt);
+      if (local.day !== day || durationMin < 1) return false;
+      const start = toMin(local.time), end = start + durationMin;
+      return work.some(([a, b]) => start >= a && end <= b) && !busy.some(([a, b]) => start < b && end > a);
+    },
+  };
 }
 
 /** Disponibilità pubblica: { "09:00": [operatorIds...] } con preavviso minimo e finestra massima. */
@@ -186,7 +218,7 @@ export async function availability(serviceId: number, day: string, durationMin: 
  */
 export async function assertSlotFree(tx: any, operatorId: number, start: Date, durationMin: number, excludeId?: number, excludeGuestId?: number) {
   const { day, time } = dateToRome(start);
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(${operatorId}::int, ${Number(day.replaceAll("-", "")) % 2147483647}::int)`);
+  await lockOperatorDay(tx, operatorId, day);
   const slots = await operatorSlots(operatorId, day, durationMin, { excludeId, excludeGuestId, tx });
   // lo slot deve coincidere con l'inizio di una finestra libera (o comunque stare tutto in un intervallo libero)
   if (slots.includes(time)) return;
@@ -198,6 +230,39 @@ export async function assertSlotFree(tx: any, operatorId: number, start: Date, d
   const overlaps = busy.some(([x, y]) => t < y && t + durationMin > x);
   if (!inShift) throw new SlotError("L'orario non rientra nel turno dell'operatore");
   if (overlaps) throw new SlotError("Lo slot è appena stato occupato: scegli un altro orario");
+}
+
+export async function lockOperatorDay(tx: any, operatorId: number, day: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${operatorId}::int, ${Number(day.replaceAll("-", "")) % 2147483647}::int)`);
+}
+
+export async function lockResourceDay(tx: any, resourceId: number, day: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"agenda-resource:" + resourceId + ":" + day}, 0))`);
+}
+
+/** Verifica e blocca una postazione (o altra risorsa) nello stesso intervallo. */
+export async function assertResourceSlotFree(tx: any, resourceId: number, startAt: Date, endAt: Date, excludeAppointmentId?: number) {
+  const day = dateToRome(startAt).day;
+  await lockResourceDay(tx, resourceId, day);
+  const statuses = ["richiesta", "in_valutazione", "proposta", "confermata", "attesa_pagamento"];
+  const [legacy] = await tx.select({ id: appointments.id }).from(appointments).where(and(
+    eq(appointments.resourceId, resourceId), inArray(appointments.status, statuses as any),
+    lt(appointments.startAt, endAt), gt(appointments.endAt, startAt),
+    excludeAppointmentId ? ne(appointments.id, excludeAppointmentId) : sql`true`,
+  )).limit(1);
+  if (legacy) throw new SlotError("La postazione è già occupata in quell’orario.");
+  const [step] = await tx.select({ id: appointmentWorkSteps.id }).from(appointmentWorkSteps)
+    .innerJoin(appointments, eq(appointments.id, appointmentWorkSteps.appointmentId))
+    .where(and(eq(appointmentWorkSteps.resourceId, resourceId), inArray(appointments.status, statuses as any),
+      lt(appointmentWorkSteps.startAt, endAt), gt(appointmentWorkSteps.endAt, startAt),
+      excludeAppointmentId ? ne(appointments.id, excludeAppointmentId) : sql`true`)).limit(1);
+  if (step) throw new SlotError("La postazione è già occupata in quell’orario.");
+  const [block] = await tx.select({ id: agendaEntries.id }).from(agendaEntries).where(and(
+    eq(agendaEntries.kind, "blocco"), eq(agendaEntries.blocksAvailability, true),
+    lt(agendaEntries.startAt, endAt), gt(agendaEntries.endAt, startAt),
+    or(eq(agendaEntries.resourceId, resourceId), and(isNull(agendaEntries.operatorId), isNull(agendaEntries.resourceId))),
+  )).limit(1);
+  if (block) throw new SlotError("La postazione è bloccata nell’orario selezionato.");
 }
 
 export async function operatorCanDo(operatorId: number, serviceId: number, tx: any = db) {

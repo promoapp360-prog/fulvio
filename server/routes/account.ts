@@ -209,8 +209,9 @@ r.get("/appointments", h(async (req, res) => {
 r.get("/booking-availability", h(async (req, res) => {
   res.set("Cache-Control", "no-store");
   const q = z.object({ dogId: z.coerce.number().int().positive(), date: zDay,
-    serviceIds: z.string().regex(/^\d+(,\d+)*$/).transform(value => value.split(",").map(Number)) }).parse(req.query);
-  res.json(await bookingAvailability(req.user!.id, q.dogId, q.serviceIds, q.date));
+    serviceIds: z.string().regex(/^\d+(,\d+)*$/).transform(value => value.split(",").map(Number)),
+    preferredOperatorId: z.coerce.number().int().positive().optional() }).parse(req.query);
+  res.json(await bookingAvailability(req.user!.id, q.dogId, q.serviceIds, q.date, q.preferredOperatorId));
 }));
 
 r.post("/appointments",appointmentRequestLimiter,h(async(req,res)=>{

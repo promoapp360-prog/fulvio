@@ -1,6 +1,6 @@
 // Schema Drizzle – rispecchia esattamente migrations/*.sql (fonte di verità per la struttura).
 import {
-  pgTable, serial, bigserial, integer, smallint, varchar, text, boolean, timestamp, date, jsonb, numeric, primaryKey, uuid,
+  pgTable, serial, bigserial, integer, smallint, varchar, text, boolean, timestamp, date, jsonb, numeric, primaryKey, uuid, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
@@ -216,6 +216,22 @@ export const resources = pgTable("resources", {
   active: boolean("active").notNull().default(true),
 });
 
+/** Note e blocchi creati direttamente dal planning, distinti da ferie e assenze del personale. */
+export const agendaEntries = pgTable("agenda_entries", {
+  id: serial("id").primaryKey(),
+  kind: varchar("kind", { length: 16 }).$type<"nota" | "blocco">().notNull(),
+  title: varchar("title", { length: 120 }).notNull(),
+  notes: text("notes"),
+  operatorId: integer("operator_id").references(() => operators.id, { onDelete: "set null" }),
+  resourceId: integer("resource_id").references(() => resources.id, { onDelete: "set null" }),
+  startAt: ts("start_at").notNull(),
+  endAt: ts("end_at").notNull(),
+  blocksAvailability: boolean("blocks_availability").notNull().default(false),
+  createdBy: integer("created_by").references(() => users.id),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
 export const APPOINTMENT_STATUSES = [
   "richiesta", "in_valutazione", "proposta", "confermata", "attesa_pagamento", "completata", "annullata", "rifiutata", "assente",
 ] as const;
@@ -271,6 +287,24 @@ export const appointments = pgTable("appointments", {
   createdAt: ts("created_at").notNull().defaultNow(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
+
+/** Singole fasi di lavoro dello stesso appuntamento; possono usare operatori diversi in sequenza. */
+export const appointmentWorkSteps = pgTable("appointment_work_steps", {
+  id: serial("id").primaryKey(),
+  appointmentId: integer("appointment_id").notNull().references(() => appointments.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull(),
+  serviceId: integer("service_id").notNull().references(() => services.id),
+  operatorId: integer("operator_id").references(() => operators.id),
+  resourceId: integer("resource_id").references(() => resources.id),
+  startAt: ts("start_at").notNull(),
+  endAt: ts("end_at").notNull(),
+  durationMin: integer("duration_min").notNull(),
+  priceCents: integer("price_cents"),
+  serviceNameSnapshot: varchar("service_name_snapshot", { length: 160 }).notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+}, (t) => ({
+  uniqueStep: uniqueIndex("appointment_work_steps_order_unique").on(t.appointmentId, t.sortOrder),
+}));
 
 /** Richieste senza account: separate per non creare profili cliente/cane fittizi. */
 export const guestBookings = pgTable("guest_bookings", {
@@ -571,6 +605,11 @@ export const boardingRequests = pgTable("boarding_requests", {
   adminNotes: text("admin_notes"),
   priceCents: integer("price_cents"),
   needs: text("needs"),
+  plannedCheckInAt: ts("planned_check_in_at"),
+  plannedCheckOutAt: ts("planned_check_out_at"),
+  actualCheckInAt: ts("actual_check_in_at"),
+  actualCheckOutAt: ts("actual_check_out_at"),
+  feedingNotes: text("feeding_notes"),
   proposedStart: date("proposed_start"),
   proposedEnd: date("proposed_end"),
   lastMessage: text("last_message"),

@@ -120,10 +120,15 @@ r.put("/settings/:key", h(async (req, res) => {
   if (key === "booking") {
     const b = z.object({
       slotMinutes: z.number().int().min(5).max(240), bufferMin: z.number().int().min(0).max(120), minNoticeHours: z.number().int().min(0).max(720),
-      maxDaysAhead: z.number().int().min(1).max(365), requestBlocksSlot: z.boolean(), allowAnyOperator: z.boolean(),
+       maxDaysAhead: z.number().int().min(1).max(365), requestBlocksSlot: z.boolean(), allowAnyOperator: z.boolean(), allowCustomerOperatorChoice: z.boolean().optional(),
     }).partial().parse(clean);
     Object.assign(clean, b);
   }
+   if (key === "boarding") Object.assign(clean, z.object({
+     info: z.string().max(2000).optional(),
+     dailyPriceCents: z.number().int().min(0).max(1_000_000).nullable().optional(),
+     capacityDogs: z.number().int().min(1).max(200).nullable().optional(),
+   }).partial().parse(clean));
   if (key === "staff") Object.assign(clean, z.object({ roundingStep: z.number().int().min(1).max(60), roundingMode: z.enum(["vicino", "difetto", "eccesso"]), payWeekday: z.number().int().min(0).max(6) }).partial().parse(clean));
   if (key === "pricing") Object.assign(clean, z.object({ hourlyRateCents: z.number().int().min(0).max(100_000) }).partial().parse(clean));
   if (key === "payments") {

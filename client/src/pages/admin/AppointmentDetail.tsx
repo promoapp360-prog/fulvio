@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Phone } from "lucide-react";
 import { Modal, Spinner, StatusBadge, Field, MoneyInput, Check, ErrorBox, useToast } from "@/components/ui";
-import { get, post, patch } from "@/lib/api";
+import { get, post, patch, put } from "@/lib/api";
 import { useMe, can } from "@/lib/auth";
 import { fmtLong, fmtDateTime, romeParts } from "@/lib/format";
 import { euro, PAYMENT_MODES, PAYMENT_METHODS, PAYMENT_KINDS, SIZE_LABELS, STATUS_LABELS } from "@shared/constants";
@@ -27,6 +27,8 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
   const toast = useToast();
   const { data: me } = useMe();
   const { data: ops } = useAdminOperators();
+  const { data: services } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services") });
+  const { data: resources } = useQuery<any[]>({ queryKey: ["admin-resources"], queryFn: () => get("/api/admin/resources") });
   const { data: a, isLoading, error: loadError } = useQuery<any>({ queryKey: ["admin-app", id], queryFn: () => get(`/api/admin/appointments/${id}`), enabled: !!id, refetchOnMount: "always", refetchOnWindowFocus: false });
   const [f, setF] = useState<any>({});
   const timingSection = useRef<HTMLDivElement>(null);
@@ -34,6 +36,7 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
   const [pay, setPay] = useState<any>({ kind: "saldo", method: "contanti", amountCents: null, methodLabel: "" });
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [stepsDraft, setStepsDraft] = useState<any[]>([]);
   const { data: settings } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings"), staleTime: 5 * 60_000 });
   const reasons: string[] = settings?.cancellation?.reasons || [];
   const canAct = can(me ?? null, "richieste"), canEdit = can(me ?? null, "agenda_edit"), canPay = can(me ?? null, "pagamenti");
@@ -44,6 +47,13 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
     setF({ date: p.day, time: p.time, operatorId: (a.status === "proposta" ? a.proposedOperatorId : null) ?? a.operatorId ?? a.reservedOperatorId ?? "", durationMin: a.durationMin, finalPriceCents: a.finalPriceCents ?? a.estimatedPriceCents, paymentMode: a.paymentMode, depositCents: a.depositCents, reason: "", cancelReason: "", treatmentNotes: a.treatmentNotes || "", force: false, adminNotes: a.adminNotes || "" });
     setEditingDate(false);
     setErr(null);
+    setStepsDraft(a.workSteps?.length ? a.workSteps.map((step: any) => ({
+      serviceId: String(step.serviceId), operatorId: step.operatorId ? String(step.operatorId) : "",
+      resourceId: step.resourceId ? String(step.resourceId) : "", durationMin: String(step.durationMin), priceCents: step.priceCents,
+    })) : [{
+      serviceId: String(a.serviceId), operatorId: a.operatorId ? String(a.operatorId) : (a.reservedOperatorId ? String(a.reservedOperatorId) : ""),
+      resourceId: a.resourceId ? String(a.resourceId) : "", durationMin: String(a.durationMin), priceCents: a.finalPriceCents ?? a.estimatedPriceCents ?? null,
+    }]);
     setPay({ kind: a.paidCents > 0 ? "saldo" : "totale", method: "contanti", amountCents: Math.max(0, (a.finalPriceCents ?? a.estimatedPriceCents ?? 0) - a.paidCents) || null, methodLabel: "" });
   }, [a?.id, a?.updatedAt]);
 
@@ -52,18 +62,24 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
     setErr(null); setBusy(true);
     try { await fn(); toast(ok); refresh(); } catch (e) { setErr(e); } finally { setBusy(false); }
   };
+  const saveWorkSteps = () => run(() => put(`/api/admin/appointments/${id}/work-steps`, { steps: stepsDraft.map((step) => ({
+    serviceId: Number(step.serviceId), operatorId: step.operatorId ? Number(step.operatorId) : null,
+    resourceId: step.resourceId ? Number(step.resourceId) : null, durationMin: Number(step.durationMin),
+    priceCents: step.priceCents ?? null,
+  })) }), "Fasi di lavorazione salvate");
   const action = (action: string, extra: Record<string, any> = {}) => run(() => post(`/api/admin/appointments/${id}/action`, { action, force: f.force || undefined, reason: f.reason || null, expectedUpdatedAt: a?.updatedAt, ...extra }), `Azione eseguita: ${action.replace("_", " ")}`);
   const timing = { date: f.date, time: f.time, operatorId: Number(f.operatorId) || null, durationMin: Number(f.durationMin) };
+  const hasWorkPlan = (a?.workSteps?.length || 0) > 0;
   const requestedIds: number[] = a?.requestedServiceIds?.length ? a.requestedServiceIds : a ? [a.serviceId] : [];
   const compatibleOps = (ops || []).filter(o => o.active && requestedIds.every(serviceId => o.serviceIds.includes(serviceId)));
-  const validTiming = !!id && !!f.operatorId && /^\d{4}-\d{2}-\d{2}$/.test(f.date || "") && Number.isInteger(timing.durationMin) && timing.durationMin >= 5 && timing.durationMin <= 600;
+  const validTiming = !!id && (hasWorkPlan || !!f.operatorId) && !!f.time && /^\d{4}-\d{2}-\d{2}$/.test(f.date || "") && Number.isInteger(timing.durationMin) && timing.durationMin >= 5 && timing.durationMin <= 600;
   const slots = useQuery<Record<string, string[]>>({
     queryKey: ["appointment-slots", id, f.date, f.operatorId, f.durationMin, a?.updatedAt],
     queryFn: () => get(`/api/admin/slots?operatorId=${f.operatorId}&date=${f.date}&durationMin=${timing.durationMin}&excludeId=${id}`),
-    enabled: validTiming && (canAct || canEdit),
+    enabled: validTiming && !!f.operatorId && !hasWorkPlan && (canAct || canEdit),
     staleTime: 0, refetchInterval: 30_000,
   });
-  const slotAvailable = !!f.time && (slots.data?.[f.operatorId] || []).includes(f.time);
+  const slotAvailable = hasWorkPlan || (!!f.time && (slots.data?.[f.operatorId] || []).includes(f.time));
   const timingAllowed = validTiming && (slotAvailable || (me?.role === "admin" && f.force));
   const confirmAppointment = () => action("conferma", { ...timing, finalPriceCents: f.finalPriceCents, paymentMode: f.paymentMode, depositCents: f.depositCents });
   const saveTiming = () => run(() => patch(`/api/admin/appointments/${id}`, {
@@ -83,7 +99,7 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-lg font-bold text-brand-navy">{fmtLong(a.startAt)} · {a.durationMin} min</p>
-              <p className="text-sm text-slate-600">Operatore: <b>{a.operatorName || "Da assegnare alla conferma"}</b></p>
+              <p className="text-sm text-slate-600">Operatore: <b>{a.operatorName || [...new Set((a.workSteps || []).map((step: any) => step.operatorName).filter(Boolean))].join(" → ") || "Da assegnare alla conferma"}</b></p>
               {(a.coatKnotsToday || a.coatSheddingToday) && <div className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
                 <b>{a.durationNeedsReview ? "Durata da verificare" : "Informazioni del giorno"}</b>: {a.coatKnotsToday ? "nodi presenti" : "senza nodi"}; {a.coatSheddingToday ? "in muta" : "non in muta"}. La durata può essere aggiornata prima della conferma.
               </div>}
@@ -117,6 +133,35 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
             {a.privacyAcknowledgedAt&&<p><b>Presa visione privacy:</b> {fmtDateTime(a.privacyAcknowledgedAt)} · versione {a.privacyVersion||"—"} · prova {a.privacyAcknowledgementProof||"—"}</p>}
             {a.marketingConsent&&<p>Marketing facoltativo: selezionato il {fmtDateTime(a.marketingConsentAt)} · {a.marketingConsentProof}</p>}
           </div>}
+          <section className="rounded-2xl border border-slate-200 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div><h3 className="font-bold text-brand-navy">Fasi di lavorazione</h3><p className="text-xs text-slate-600">Ordine sequenziale: la fine di una fase è l’inizio della successiva. Competenze, turni e postazioni sono verificati prima del salvataggio.</p></div>
+              {canEdit && !["completata", "annullata", "rifiutata", "assente"].includes(a.status) && <button className="btn-outline btn-sm" onClick={() => setStepsDraft([...stepsDraft, { serviceId: String(a.serviceId), operatorId: "", resourceId: "", durationMin: String(services?.find((x) => x.id === a.serviceId)?.durationMin || 30), priceCents: null }])}>Aggiungi fase</button>}
+            </div>
+            <div className="space-y-3">
+              {stepsDraft.map((step, index) => {
+                const service = services?.find((x) => String(x.id) === String(step.serviceId));
+                const eligible = (ops || []).filter((o) => o.active && service && o.serviceIds.includes(service.id));
+                return <div key={index} className="grid gap-2 rounded-xl bg-slate-50 p-3 sm:grid-cols-6">
+                  <div className="flex items-center gap-2 font-bold text-slate-500 sm:col-span-6"><span>Fase {index + 1}</span>{canEdit && stepsDraft.length > 1 && <button className="ml-auto text-sm font-semibold text-red-700" onClick={() => setStepsDraft(stepsDraft.filter((_, i) => i !== index))}>Rimuovi</button>}</div>
+                  <Field label="Prestazione" className="sm:col-span-2"><select className="input" value={step.serviceId} onChange={(e) => {
+                    const nextService = services?.find((x) => String(x.id) === e.target.value);
+                    setStepsDraft(stepsDraft.map((x, i) => i === index ? { ...x, serviceId: e.target.value, operatorId: "", durationMin: String(nextService?.durationMin || x.durationMin) } : x));
+                  }} disabled={!canEdit}><option value="">Seleziona</option>{services?.filter((x) => x.active).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+                  <Field label="Operatore"><select className="input" value={step.operatorId} onChange={(e) => setStepsDraft(stepsDraft.map((x, i) => i === index ? { ...x, operatorId: e.target.value } : x))} disabled={!canEdit}><option value="">—</option>{eligible.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+                  <Field label="Postazione"><select className="input" value={step.resourceId} onChange={(e) => setStepsDraft(stepsDraft.map((x, i) => i === index ? { ...x, resourceId: e.target.value } : x))} disabled={!canEdit}><option value="">—</option>{resources?.filter((x) => x.active).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+                  <Field label="Durata (min)"><input type="number" min={5} max={600} step={5} className="input" value={step.durationMin} onChange={(e) => setStepsDraft(stepsDraft.map((x, i) => i === index ? { ...x, durationMin: e.target.value } : x))} disabled={!canEdit} /></Field>
+                  <Field label="Prezzo fase"><MoneyInput value={step.priceCents} onChange={(v) => setStepsDraft(stepsDraft.map((x, i) => i === index ? { ...x, priceCents: v } : x))} disabled={!canEdit} /></Field>
+                </div>;
+              })}
+            </div>
+            {stepsDraft.length > 0 && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span>Durata complessiva: <b>{stepsDraft.reduce((sum, x) => sum + (Number(x.durationMin) || 0), 0)} min</b></span>
+              <span>Prezzo fasi: <b>{stepsDraft.every((x) => x.priceCents != null) ? euro(stepsDraft.reduce((sum, x) => sum + Number(x.priceCents), 0)) : "da definire"}</b></span>
+            </div>}
+            {canEdit && !["completata", "annullata", "rifiutata", "assente"].includes(a.status) && <button className="btn-navy mt-3 min-h-11" disabled={busy || !stepsDraft.length || stepsDraft.some((x) => !x.serviceId || (!x.operatorId && !x.resourceId) || Number(x.durationMin) < 5)} onClick={saveWorkSteps}>Salva pianificazione fasi</button>}
+            {a.workSteps?.length > 0 && !canEdit && <p className="mt-2 text-sm text-slate-600">{a.workSteps.map((x: any) => `${x.serviceName} · ${x.operatorName || x.resourceName || "—"} · ${x.durationMin} min`).join(" → ")}</p>}
+          </section>
           <TreatmentDuration key={id} kind="appointment" bookingId={id} />
           {a.customerNotes && <p className="rounded-xl bg-brand-sky p-3 text-sm"><b>Note del cliente:</b> {a.customerNotes}</p>}
           {a.changeRequest && (
@@ -138,7 +183,8 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
             {me?.role === "admin" && <div className="sm:col-span-3"><Check checked={!!f.force} onChange={(v) => setF({ ...f, force: v })} label="Autorizza sovrapposizione / orario fuori turno (solo amministratore)" /></div>}
             <div className="sm:col-span-3">
               <p className="mb-2 text-sm font-bold">Orari disponibili per il trattamento</p>
-              {slots.isFetching && !slots.data ? <p role="status" className="text-sm text-slate-500">Controllo disponibilità…</p> : !validTiming ? <p className="text-sm text-slate-500">Scegli data, operatore e durata.</p> : <div className="flex flex-wrap gap-2">
+              {hasWorkPlan ? <p className="text-sm text-slate-600">Le fasi consecutive sono già pianificate. Operatori, competenze, turni, assenze e postazioni verranno riverificati prima di confermare.</p>
+                : slots.isFetching && !slots.data ? <p role="status" className="text-sm text-slate-500">Controllo disponibilità…</p> : !validTiming ? <p className="text-sm text-slate-500">Scegli data, operatore e durata.</p> : <div className="flex flex-wrap gap-2">
                 {(slots.data?.[f.operatorId] || []).map(time => <button type="button" key={time} className={`min-h-11 min-w-14 rounded-xl border px-3 text-sm font-bold ${f.time === time ? "border-brand-blue bg-brand-blue text-white" : "border-slate-200 bg-white text-brand-navy"}`} onClick={() => setF({ ...f, time })}>{time}</button>)}
                 {!slots.error && !slots.isFetching && !(slots.data?.[f.operatorId] || []).length && <p className="text-sm text-amber-800">Nessun orario disponibile: scegli un altro giorno o operatore.</p>}
               </div>}

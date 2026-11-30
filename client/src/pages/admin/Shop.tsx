@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus } from "lucide-react";
 import { PageTitle, Spinner, Empty, Field, ErrorBox, Tabs, Modal, MoneyInput, useToast } from "@/components/ui";
 import ResourceManager from "@/components/ResourceManager";
 import { get, post, patch } from "@/lib/api";
-import { fmtDateTime, fmtDay, fmtDate } from "@/lib/format";
+import { fmtDateTime, fmtDay, fmtDate, todayISO, romeParts } from "@/lib/format";
 import { euro, ORDER_STATUS, BOARDING_STATUS, SIZE_LABELS, PAYMENT_METHODS } from "@shared/constants";
+import { boardingSettlement } from "@shared/boarding-settlement";
 import { UploadButton } from "./Content";
 
 export function Products() {
@@ -171,6 +172,55 @@ export function Orders() {
   );
 }
 
+export function QuickBoarding({ date, time, onClose, onCreated }: { date: string; time: string; onClose: () => void; onCreated: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [search, setSearch] = useState("");
+  const [customer, setCustomer] = useState<any>(null);
+  const [form, setForm] = useState<any>({ dogId: "", startDate: date, endDate: "", checkInTime: time || "", checkOutTime: "", priceCents: null, needs: "", customerNotes: "", adminNotes: "", feedingNotes: "" });
+  const [error, setError] = useState<unknown>(null);
+  const { data: customers } = useQuery<any>({
+    queryKey: ["boarding-customer-search", search],
+    queryFn: () => get(`/api/admin/customers?q=${encodeURIComponent(search)}&pageSize=20`),
+    enabled: search.trim().length >= 2,
+  });
+  const { data: dogs } = useQuery<any[]>({
+    queryKey: ["boarding-customer-dogs", customer?.id],
+    queryFn: () => get(`/api/admin/customers/${customer.id}/dogs`),
+    enabled: !!customer?.id,
+  });
+  const save = async () => {
+    setError(null);
+    try {
+      await post("/api/admin/boarding", { ...form, customerId: customer.id, dogId: Number(form.dogId), priceCents: form.priceCents });
+      toast("Soggiorno inserito in agenda"); qc.invalidateQueries({ queryKey: ["admin-boarding"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] }); qc.invalidateQueries({ queryKey: ["agenda-boarding"] }); onCreated();
+    } catch (e) { setError(e); }
+  };
+  return <Modal open onClose={onClose} title="Nuova pensione dall’agenda" wide>
+    <div className="space-y-4">
+      <p className="text-sm text-slate-600">L’inserimento è riservato ai clienti registrati. Il soggiorno viene creato come confermato; non vengono applicate tariffe automatiche.</p>
+      {!customer ? <Field label="Cerca cliente registrato"><input className="input min-h-12" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Nome, cognome, email o telefono" />
+        <div className="mt-2 max-h-48 space-y-1 overflow-auto">{customers?.rows?.map((item: any) => <button type="button" key={item.id} className="block min-h-11 w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-brand-sky" onClick={() => { setCustomer(item); setSearch(""); }}>{item.lastName} {item.firstName} · {item.phone || item.email}</button>)}</div>
+      </Field> : <p className="rounded-xl bg-brand-sky p-3 text-sm">Cliente: <b>{customer.firstName} {customer.lastName}</b> <button className="ml-2 underline" onClick={() => { setCustomer(null); setForm({ ...form, dogId: "" }); }}>cambia</button></p>}
+      {customer && <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Cane"><select className="input min-h-12" value={form.dogId} onChange={(e) => setForm({ ...form, dogId: e.target.value })}><option value="">Seleziona…</option>{dogs?.map((dog: any) => <option key={dog.id} value={dog.id}>{dog.name}</option>)}</select></Field>
+        <Field label="Prezzo totale (facoltativo)"><MoneyInput value={form.priceCents} onChange={(value) => setForm({ ...form, priceCents: value })} /></Field>
+        <Field label="Ingresso · data"><input type="date" className="input min-h-12" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} /></Field>
+        <Field label="Ingresso · ora"><input type="time" className="input min-h-12" value={form.checkInTime} onChange={(e) => setForm({ ...form, checkInTime: e.target.value })} /></Field>
+        <Field label="Uscita prevista · data"><input type="date" className="input min-h-12" value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></Field>
+        <Field label="Uscita prevista · ora"><input type="time" className="input min-h-12" value={form.checkOutTime} onChange={(e) => setForm({ ...form, checkOutTime: e.target.value })} /></Field>
+        <Field label="Esigenze del cane" className="sm:col-span-2"><textarea className="input" value={form.needs} onChange={(e) => setForm({ ...form, needs: e.target.value })} /></Field>
+        <Field label="Alimentazione e istruzioni" className="sm:col-span-2"><textarea className="input" value={form.feedingNotes} onChange={(e) => setForm({ ...form, feedingNotes: e.target.value })} /></Field>
+        <Field label="Note interne" className="sm:col-span-2"><textarea className="input" value={form.adminNotes} onChange={(e) => setForm({ ...form, adminNotes: e.target.value })} /></Field>
+        <Field label="Note da condividere nel profilo" className="sm:col-span-2"><textarea className="input" value={form.customerNotes} onChange={(e) => setForm({ ...form, customerNotes: e.target.value })} /></Field>
+      </div>}
+      <ErrorBox error={error} />
+      <div className="flex justify-end gap-2"><button className="btn-ghost min-h-11" onClick={onClose}>Annulla</button><button className="btn-primary min-h-11" disabled={!customer || !form.dogId || !form.startDate || !form.endDate || !form.checkInTime || !form.checkOutTime} onClick={save}>Inserisci soggiorno</button></div>
+    </div>
+  </Modal>;
+}
+
 export function Boarding() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -178,6 +228,7 @@ export function Boarding() {
   const { data, isLoading } = useQuery<any[]>({ queryKey: ["admin-boarding", status], queryFn: () => get(`/api/admin/boarding${status ? `?status=${status}` : ""}`) });
   const [edit, setEdit] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
+  const [finishTarget, setFinishTarget] = useState<any>(null);
   const act = async (action: string) => {
     setErr(null);
     try {
@@ -185,42 +236,56 @@ export function Boarding() {
       toast("Richiesta aggiornata e cliente avvisato"); setEdit(null); qc.invalidateQueries({ queryKey: ["admin-boarding"] }); qc.invalidateQueries({ queryKey: ["dashboard"] });
     } catch (e) { setErr(e); }
   };
-  const saveNotes = async () => { try { await patch(`/api/admin/boarding/${edit.id}`, { adminNotes: edit.adminNotes || null, priceCents: edit.priceCents }); toast("Salvato"); qc.invalidateQueries({ queryKey: ["admin-boarding"] }); } catch (e) { setErr(e); } };
+  const saveNotes = async () => {
+    try {
+      const body: any = { adminNotes: edit.adminNotes || null, priceCents: edit.priceCents, feedingNotes: edit.feedingNotes || null };
+      if (edit.plannedCheckInDate && edit.plannedCheckInTime) Object.assign(body, { plannedCheckInDate: edit.plannedCheckInDate, plannedCheckInTime: edit.plannedCheckInTime });
+      if (edit.plannedCheckOutDate && edit.plannedCheckOutTime) Object.assign(body, { plannedCheckOutDate: edit.plannedCheckOutDate, plannedCheckOutTime: edit.plannedCheckOutTime });
+      await patch(`/api/admin/boarding/${edit.id}`, body); toast("Dati del soggiorno salvati"); qc.invalidateQueries({ queryKey: ["admin-boarding"] });
+    } catch (e) { setErr(e); }
+  };
   const open = !!edit && !["rifiutata", "annullata", "completata"].includes(edit.status);
   return (
     <div>
       <PageTitle title="Pensione casalinga" subtitle="Le richieste non vengono mai confermate in automatico" />
       <select className="input mb-4 w-56" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Tutte</option>{Object.entries(BOARDING_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
       {isLoading ? <Spinner /> : !data?.length ? <Empty>Nessuna richiesta.</Empty> : (
-        <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Periodo</th><th>Cane</th><th>Cliente</th><th>Prezzo</th><th>Stato</th><th /></tr></thead>
-          <tbody>{data.map((b) => <tr key={b.id}><td className="font-bold">{fmtDay(b.startDate)} → {fmtDay(b.endDate)}</td><td>{b.dogName} ({SIZE_LABELS[b.dogSize]})</td><td>{b.customer}<br /><span className="text-xs">{b.phone}</span></td><td>{euro(b.priceCents)}</td><td>{BOARDING_STATUS[b.status]}</td>
-            <td><button className="btn-outline btn-sm" onClick={() => { setErr(null); setEdit({ ...b, message: "" }); }}>Gestisci</button></td></tr>)}</tbody></table></div>
+        <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Periodo</th><th>Ingresso / uscita</th><th>Cane</th><th>Cliente</th><th>Prezzo</th><th>Stato</th><th /></tr></thead>
+          <tbody>{data.map((b) => <tr key={b.id}><td className="font-bold">{fmtDay(b.startDate)} → {fmtDay(b.endDate)}</td><td className="text-xs">Pianificati: {b.plannedCheckInAt ? fmtDateTime(b.plannedCheckInAt) : "—"}<br />{b.plannedCheckOutAt ? fmtDateTime(b.plannedCheckOutAt) : "—"}<br />Effettivi: {b.actualCheckInAt ? fmtDateTime(b.actualCheckInAt) : "—"} → {b.actualCheckOutAt ? fmtDateTime(b.actualCheckOutAt) : "—"}</td><td>{b.dogName} ({SIZE_LABELS[b.dogSize]})</td><td>{b.customer}<br /><span className="text-xs">{b.phone}</span></td><td>{euro(b.priceCents)}</td><td>{BOARDING_STATUS[b.status]}</td>
+            <td><button className="btn-outline btn-sm" onClick={() => { setErr(null); setEdit({ ...b, message: "", plannedCheckInDate: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).day : "", plannedCheckInTime: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).time : "", plannedCheckOutDate: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).day : "", plannedCheckOutTime: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).time : "", feedingNotes: b.feedingNotes || "" }); }}>Gestisci</button></td></tr>)}</tbody></table></div>
       )}
-      <Modal open={!!edit} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
+      <Modal open={!!edit && !finishTarget} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
         {edit && <div className="space-y-3">
           <p className="text-sm"><b>{fmtDay(edit.startDate)} → {fmtDay(edit.endDate)}</b> · {BOARDING_STATUS[edit.status]} · ricevuta il {fmtDate(edit.createdAt)}</p>
+          <p className="text-xs text-slate-600">Durata calendario: {Math.max(1, Math.floor((Date.parse(`${edit.endDate}T12:00:00Z`) - Date.parse(`${edit.startDate}T12:00:00Z`)) / 86_400_000) + 1)} giorni · Ingresso pianificato: {edit.plannedCheckInAt ? fmtDateTime(edit.plannedCheckInAt) : "da definire"} · uscita: {edit.plannedCheckOutAt ? fmtDateTime(edit.plannedCheckOutAt) : "da definire"}{edit.actualCheckInAt ? ` · ingresso effettivo ${fmtDateTime(edit.actualCheckInAt)}` : ""}{edit.actualCheckOutAt ? ` · uscita effettiva ${fmtDateTime(edit.actualCheckOutAt)}` : ""}</p>
           <p className="rounded-xl bg-slate-50 p-3 text-sm">Incassato: <b>{euro(edit.paidCents || 0)}</b> · Residuo: <b>{euro(edit.outstandingCents || 0)}</b></p>
           {edit.needs && <p className="rounded-xl bg-brand-sky p-3 text-sm"><b>Esigenze:</b> {edit.needs}</p>}
           {edit.customerNotes && <p className="rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-line"><b>Note cliente:</b> {edit.customerNotes}</p>}
+          {edit.feedingNotes && <p className="rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-line"><b>Alimentazione e istruzioni:</b> {edit.feedingNotes}</p>}
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Prezzo"><MoneyInput value={edit.priceCents} onChange={(v) => setEdit({ ...edit, priceCents: v })} /></Field>
             <Field label="Note interne"><input className="input" value={edit.adminNotes || ""} onChange={(e) => setEdit({ ...edit, adminNotes: e.target.value })} /></Field>
+            <Field label="Ingresso pianificato · data"><input type="date" className="input" value={edit.plannedCheckInDate} onChange={(e) => setEdit({ ...edit, plannedCheckInDate: e.target.value })} /></Field>
+            <Field label="Ingresso pianificato · ora"><input type="time" className="input" value={edit.plannedCheckInTime} onChange={(e) => setEdit({ ...edit, plannedCheckInTime: e.target.value })} /></Field>
+            <Field label="Uscita pianificata · data"><input type="date" className="input" value={edit.plannedCheckOutDate} onChange={(e) => setEdit({ ...edit, plannedCheckOutDate: e.target.value })} /></Field>
+            <Field label="Uscita pianificata · ora"><input type="time" className="input" value={edit.plannedCheckOutTime} onChange={(e) => setEdit({ ...edit, plannedCheckOutTime: e.target.value })} /></Field>
+            <Field label="Alimentazione e istruzioni" className="sm:col-span-2"><textarea className="input min-h-20" value={edit.feedingNotes} onChange={(e) => setEdit({ ...edit, feedingNotes: e.target.value })} /></Field>
           </div>
           <button className="btn-ghost btn-sm" onClick={saveNotes}>Salva prezzo e note</button>
           {open && <>
             <Field label="Messaggio al cliente (obbligatorio per chiedere informazioni)"><textarea className="input" value={edit.message} onChange={(e) => setEdit({ ...edit, message: e.target.value })} /></Field>
-            <div className="grid gap-2 sm:grid-cols-3 sm:items-end">
+            {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <div className="grid gap-2 sm:grid-cols-3 sm:items-end">
               <Field label="Nuove date: dal"><input type="date" className="input" value={edit.newStart || ""} onChange={(e) => setEdit({ ...edit, newStart: e.target.value })} /></Field>
               <Field label="al"><input type="date" className="input" value={edit.newEnd || ""} onChange={(e) => setEdit({ ...edit, newEnd: e.target.value })} /></Field>
               <button className="btn-outline" disabled={!edit.newStart || !edit.newEnd} onClick={() => act("proponi_date")}>Proponi nuove date</button>
-            </div>
+            </div>}
             <ErrorBox error={err} />
             <div className="flex flex-wrap gap-2">
               {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <button className="btn-primary" onClick={() => act("accetta")}>Accetta</button>}
               {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <button className="btn-outline" onClick={() => act("chiedi_info")}>Chiedi informazioni</button>}
               {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <button className="btn-danger" onClick={() => confirm("Rifiutare la richiesta?") && act("rifiuta")}>Rifiuta</button>}
               {edit.status === "confermata" && <button className="btn-navy" onClick={() => act("in_corso")}>Soggiorno iniziato</button>}
-              {edit.status === "in_corso" && <button className="btn-navy" onClick={() => act("completa")}>Soggiorno concluso</button>}
+              {edit.status === "in_corso" && <button className="btn-navy" onClick={() => setFinishTarget(edit)}>Fine pensione · riepilogo e saldo</button>}
               {["confermata", "in_corso"].includes(edit.status) && <button className="btn-ghost text-red-600" onClick={() => confirm("Annullare?") && act("annulla")}>Annulla</button>}
             </div>
           </>}
@@ -228,8 +293,75 @@ export function Boarding() {
             <ul className="mt-2 space-y-1 text-sm">{edit.events?.map((e: any) => <li key={e.id}><span className="text-slate-400">{fmtDateTime(e.createdAt)}</span> <b>{e.action.replaceAll("_", " ")}</b>{e.message && ` – ${e.message}`}</li>)}</ul></details>
         </div>}
       </Modal>
+      {finishTarget && <BoardingFinishDialog boarding={finishTarget} onClose={() => setFinishTarget(null)} onDone={() => {
+        setFinishTarget(null); setEdit(null); qc.invalidateQueries({ queryKey: ["admin-boarding"] }); qc.invalidateQueries({ queryKey: ["dashboard"] });
+        qc.invalidateQueries({ queryKey: ["agenda-boarding"] }); qc.invalidateQueries({ queryKey: ["payments"] }); qc.invalidateQueries({ queryKey: ["stats"] });
+      }} />}
     </div>
   );
+}
+
+function currentRomeTime() {
+  return new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+}
+
+function BoardingFinishDialog({ boarding, onClose, onDone }: { boarding: any; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [form, setForm] = useState<any>(() => ({
+    checkoutDate: todayISO(), checkoutTime: currentRomeTime(), extras: [],
+    amountCents: 0, method: "contanti", methodLabel: "", note: "", requestKey: crypto.randomUUID(),
+  }));
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const settlement = useMemo(() => boardingSettlement(boarding.priceCents || 0, boarding.paidCents || 0,
+    form.extras.map((x: any) => ({ priceCents: Math.max(0, Math.round(Number(x.priceCents) || 0)) })), 0), [boarding.priceCents, boarding.paidCents, form.extras]);
+  const { extrasCents, totalCents, dueCents } = settlement;
+  const submit = async () => {
+    setBusy(true); setErr(null);
+    try {
+      await post(`/api/admin/boarding/${boarding.id}/finish`, {
+        checkoutDate: form.checkoutDate, checkoutTime: form.checkoutTime,
+        extras: form.extras.filter((x: any) => x.name.trim()).map((x: any) => ({ name: x.name.trim(), priceCents: Number(x.priceCents) || 0 })),
+        amountCents: Number(form.amountCents) || 0, method: form.method, methodLabel: form.method === "altro" ? form.methodLabel || null : null,
+        note: form.note || null, requestKey: form.requestKey,
+      });
+      toast("Pensione conclusa e riepilogo registrato"); onDone();
+    } catch (e) { setErr(e); }
+    finally { setBusy(false); }
+  };
+  return <Modal open onClose={onClose} title={`Fine pensione · ${boarding.dogName}`} wide>
+    <div className="space-y-4">
+      <p className="text-sm text-slate-600">Registra l’uscita effettiva, gli eventuali extra e l’incasso. Totale e pagamento vengono salvati insieme una sola volta.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Data uscita effettiva"><input type="date" className="input" value={form.checkoutDate} onChange={(e) => setForm({ ...form, checkoutDate: e.target.value })} /></Field>
+        <Field label="Ora uscita effettiva"><input type="time" className="input" value={form.checkoutTime} onChange={(e) => setForm({ ...form, checkoutTime: e.target.value })} /></Field>
+      </div>
+      <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+        <div className="flex items-center justify-between gap-2"><h3 className="font-bold">Extra applicati</h3><button className="btn-outline btn-sm" onClick={() => setForm({ ...form, extras: [...form.extras, { name: "", priceCents: 0 }] })}>Aggiungi extra</button></div>
+        {!form.extras.length && <p className="text-sm text-slate-500">Nessun extra. Inserisci solo prestazioni effettivamente svolte e il relativo importo approvato.</p>}
+        {form.extras.map((item: any, index: number) => <div key={index} className="grid gap-2 sm:grid-cols-[1fr_180px_auto]">
+          <Field label={`Descrizione extra ${index + 1}`}><input className="input" value={item.name} onChange={(e) => setForm({ ...form, extras: form.extras.map((x: any, i: number) => i === index ? { ...x, name: e.target.value } : x) })} /></Field>
+          <Field label="Importo"><MoneyInput value={item.priceCents} onChange={(v) => setForm({ ...form, extras: form.extras.map((x: any, i: number) => i === index ? { ...x, priceCents: v || 0 } : x) })} /></Field>
+          <button className="btn-ghost self-end text-red-700" aria-label="Rimuovi extra" onClick={() => setForm({ ...form, extras: form.extras.filter((_: any, i: number) => i !== index) })}>Rimuovi</button>
+        </div>)}
+      </div>
+      <dl className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-4">
+        <div><dt className="text-slate-500">Prezzo iniziale</dt><dd className="font-bold">{euro(boarding.priceCents || 0)}</dd></div>
+        <div><dt className="text-slate-500">Extra</dt><dd className="font-bold">{euro(extrasCents)}</dd></div>
+        <div><dt className="text-slate-500">Totale finale</dt><dd className="font-bold">{euro(totalCents)}</dd></div>
+        <div><dt className="text-slate-500">Già incassato</dt><dd className="font-bold">{euro(boarding.paidCents || 0)}</dd></div>
+      </dl>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Incasso registrato"><MoneyInput value={form.amountCents} onChange={(v) => setForm({ ...form, amountCents: v || 0 })} /></Field>
+        <Field label="Metodo"><select className="input" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value })}>{Object.entries(PAYMENT_METHODS).filter(([key]) => key !== "online").map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+        {form.method === "altro" && <Field label="Specifica metodo"><input className="input" value={form.methodLabel} onChange={(e) => setForm({ ...form, methodLabel: e.target.value })} /></Field>}
+        <Field label="Nota per lo storico" className="sm:col-span-3"><textarea className="input" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field>
+      </div>
+      <p className="text-sm">Residuo dopo questo incasso: <b>{euro(Math.max(0, dueCents - (Number(form.amountCents) || 0)))}</b>{Number(form.amountCents) > dueCents && <span className="block text-red-700">L’incasso supera il residuo dovuto.</span>}{form.method.startsWith("bonifico") && Number(form.amountCents) > 0 && <span className="block text-amber-800">Il bonifico resta in attesa di verifica e non viene conteggiato come incassato.</span>}</p>
+      <ErrorBox error={err} />
+      <div className="flex justify-end gap-2"><button className="btn-ghost min-h-11" onClick={onClose} disabled={busy}>Annulla</button><button className="btn-primary min-h-11" disabled={busy || !form.checkoutDate || !form.checkoutTime || Number(form.amountCents) > dueCents || (Number(form.amountCents) > 0 && !form.method)} onClick={submit}>{busy ? "Salvataggio…" : "Concludi soggiorno"}</button></div>
+    </div>
+  </Modal>;
 }
 
 /** Vendita al banco: scarico magazzino, incasso, punti al cliente. */

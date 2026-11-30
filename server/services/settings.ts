@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS = {
     maxDaysAhead: 60,         // finestra prenotabile
     requestBlocksSlot: true,  // le richieste in attesa occupano lo slot
     allowAnyOperator: true,   // il cliente può scegliere "Nessuna preferenza"
+    allowCustomerOperatorChoice: false, // preferenza operatore opzionale nel percorso registrato
   },
   payments: {
     defaultMode: "negozio",   // nessuno | acconto | saldo | negozio
@@ -107,7 +108,7 @@ export const DEFAULT_SETTINGS = {
     // zone servite: { name, caps: ["20063"], costCents, freeFromCents, eta, active }
     deliveryZones: [] as { name: string; caps: string[]; costCents: number; freeFromCents?: number | null; eta?: string; active?: boolean }[],
   },
-  boarding: { dailyPriceCents: null as number | null, info: "Su richiesta, con disponibilità limitata." },
+  boarding: { dailyPriceCents: null as number | null, info: "Su richiesta, con disponibilità limitata.", capacityDogs: null as number | null },
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 export type SettingsKey = keyof Settings;
@@ -144,7 +145,7 @@ export async function publicSettings() {
     selfservice: s.selfservice,
     site: s.site,
     seo: s.seo,
-    booking: { slotMinutes: s.booking.slotMinutes, maxDaysAhead: s.booking.maxDaysAhead, allowAnyOperator: s.booking.allowAnyOperator },
+    booking: { slotMinutes: s.booking.slotMinutes, maxDaysAhead: s.booking.maxDaysAhead, allowAnyOperator: s.booking.allowAnyOperator, allowCustomerOperatorChoice: s.booking.allowCustomerOperatorChoice },
     loyalty: { enabled: s.loyalty.enabled, pointsPerEuro: s.loyalty.pointsPerEuro },
     shop: s.shop,
     brand: s.brand,
@@ -155,7 +156,7 @@ export async function publicSettings() {
     },
     cancellation: { cancelHours: s.cancellation.cancelHours, rescheduleHours: s.cancellation.rescheduleHours, depositPolicy: s.cancellation.depositPolicy },
     loyaltyRules: { pointValueCents: s.loyalty.pointValueCents, minRedeemPoints: s.loyalty.minRedeemPoints, expiryMode: s.loyalty.expiryMode },
-    boarding: s.boarding,
+    boarding: { dailyPriceCents: s.boarding.dailyPriceCents, info: s.boarding.info },
     bankTransfer: s.payments.bankTransfer.enabled && s.payments.bankTransfer.accountHolder.trim() && s.payments.bankTransfer.iban.trim()
       ? {
           enabled: true,

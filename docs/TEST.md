@@ -1,5 +1,34 @@
 # Esiti dei test – Dog's Planet
 
+## Agenda, lavorazioni e pensione — 30/11/2026
+
+- L'agenda consente di aprire da uno slot il flusso giusto: appuntamento,
+  Self-Service, pensione oppure nota/blocco; la vendita al banco resta separata
+  e non riserva orari.
+- Le richieste con più servizi sono pianificate in fasi consecutive: possono
+  usare operatori diversi, selezionati in base a competenze e disponibilità
+  reali. L'assegnazione automatica viene ricalcolata sotto lock prima del
+  salvataggio; nessuna richiesta diventa confermata automaticamente.
+- Le modifiche alle fasi e agli orari in agenda/admin ricontrollano operatori,
+  turni, pause, assenze, servizi e risorse. Gli slot contesi sono protetti da
+  lock ordinati per ridurre conflitti fra richieste concorrenti.
+- La pensione è visibile come intervallo nella timeline; richieste e proposte
+  restano arancioni. Dall'agenda si può creare un soggiorno per cliente
+  registrato e suo cane, con date/orari, esigenze e alimentazione. La tariffa
+  resta vuota se non inserita; capienza e duplicati sovrapposti sono verificati.
+  La chiusura guidata registra extra e pagamenti in una transazione, con
+  bonifici ancora in attesa di verifica.
+- Migrazioni 0018–0020 applicate solo in sviluppo; schema verificato con
+  `db:check` (61 tabelle, 757 colonne). La migrazione finale mantiene note
+  d'agenda se un operatore o una risorsa viene rimossa. Nessuna migrazione di
+  produzione, cancellazione di dati o pubblicazione.
+- TypeScript e build superati; suite: 134/134 test superati, inclusi assegnazione
+  automatica multi-operatore, pianificazione delle fasi, saldo pensione e
+  controlli statici delle migrazioni.
+- Nessun flusso autenticato è stato eseguito in browser: per verificare admin,
+  inserimento reale e modifica dal vivo serve una sessione di test autorizzata.
+  Nessun pagamento o invio email reale eseguito.
+
 ## Allineamento contabilità e pagamenti — 30/11/2026
 
 - Verificati conteggi uguali fra Dashboard, Pagamenti e Statistiche per gli

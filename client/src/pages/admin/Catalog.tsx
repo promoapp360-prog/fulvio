@@ -308,6 +308,7 @@ export function Availability() {
         { key: "maxDaysAhead", label: "Giorni richiedibili in anticipo", type: "number" },
         { key: "requestBlocksSlot", label: "Le richieste in attesa occupano lo slot (evita doppie richieste)", type: "checkbox" },
         { key: "allowAnyOperator", label: "Consenti 'Nessuna preferenza' sull'operatore", type: "checkbox" },
+        { key: "allowCustomerOperatorChoice", label: "Consenti al cliente registrato di indicare una preferenza operatore", type: "checkbox", hint: "La preferenza viene verificata con turni, competenze e disponibilità; la conferma resta manuale." },
       ]} />}
       {tab === "risorse" && (
 
