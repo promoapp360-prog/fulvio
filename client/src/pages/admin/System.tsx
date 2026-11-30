@@ -22,9 +22,20 @@ function PaymentsSettings() {
   const [err, setErr] = useState<unknown>(null);
   const cur = f ?? data?.payments;
   if (!cur) return <Spinner />;
+  const bank = cur.bankTransfer || { enabled: false, accountHolder: "", iban: "", instructions: "" };
+  const categories: string[] = cur.revenueCategories || ["Toelettatura servita", "Self-service", "Pensione", "Shop", "Altro"];
+  const setBank = (key: string, value: any) => setF({ ...cur, bankTransfer: { ...bank, [key]: value } });
   const save = async () => {
     setErr(null);
-    try { await put("/api/admin/settings/payments", { defaultMode: cur.defaultMode, depositPercent: Number(cur.depositPercent), onlineEnabled: !!cur.onlineEnabled, customMethods: Array.isArray(cur.customMethods) ? cur.customMethods : String(cur.customMethods || "").split(",").map((s) => s.trim()).filter(Boolean) }); toast("Salvato"); setF(null); qc.invalidateQueries({ queryKey: ["admin-settings"] }); }
+    try {
+      await put("/api/admin/settings/payments", {
+        defaultMode: cur.defaultMode, depositPercent: Number(cur.depositPercent), onlineEnabled: !!cur.onlineEnabled,
+        customMethods: Array.isArray(cur.customMethods) ? cur.customMethods : String(cur.customMethods || "").split(",").map((s) => s.trim()).filter(Boolean),
+        revenueCategories: categories.map((s) => s.trim()).filter(Boolean), bankTransfer: { ...bank, referenceTemplate: bank.referenceTemplate || "" },
+        paypalEnabled: false, satispayEnabled: false,
+      });
+      toast("Salvato"); setF(null); qc.invalidateQueries({ queryKey: ["admin-settings"] }); qc.invalidateQueries({ queryKey: ["public-settings"] });
+    }
     catch (e) { setErr(e); }
   };
   return (
@@ -37,6 +48,22 @@ function PaymentsSettings() {
         <Field label="Altri metodi di pagamento personalizzati" hint="Separati da virgola, es. Buono regalo"><input className="input" value={Array.isArray(cur.customMethods) ? cur.customMethods.join(", ") : cur.customMethods} onChange={(e) => setF({ ...cur, customMethods: e.target.value })} /></Field>
         <div className="pt-5"><Check checked={!!cur.onlineEnabled} onChange={(v) => setF({ ...cur, onlineEnabled: v })} label="Abilita pagamenti online (richiede STRIPE_SECRET_KEY)" /></div>
       </div>
+      <section className="space-y-3 rounded-xl border p-3">
+        <div><h3 className="font-bold">Bonifico bancario</h3><p className="text-xs text-slate-600">Le coordinate vengono mostrate ai clienti solo quando il metodo è attivo e tutti i dati sono compilati. Le ricevute sono private e richiedono conferma manuale.</p></div>
+        <Check checked={!!bank.enabled} onChange={(v) => setBank("enabled", v)} label="Abilita le istruzioni per il bonifico" />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Intestatario del conto"><input className="input" value={bank.accountHolder || ""} onChange={(e) => setBank("accountHolder", e.target.value)} /></Field>
+          <Field label="IBAN"><input className="input uppercase" autoComplete="off" value={bank.iban || ""} onChange={(e) => setBank("iban", e.target.value.toUpperCase())} /></Field>
+          <Field label="Causale suggerita" className="sm:col-span-2" hint="Facoltativa. Puoi usare {pagamento}, {appuntamento} e {ordine}."><input className="input" value={bank.referenceTemplate || ""} onChange={(e) => setBank("referenceTemplate", e.target.value)} /></Field>
+          <Field label="Istruzioni e causale" className="sm:col-span-2"><textarea className="input min-h-20" value={bank.instructions || ""} onChange={(e) => setBank("instructions", e.target.value)} placeholder="Indica le istruzioni da mostrare ai clienti" /></Field>
+        </div>
+      </section>
+      <Field label="Categorie economiche" hint="Una per riga. Le categorie salvate sulle vendite restano nello storico anche se cambiate.">
+        <textarea className="input min-h-24" value={categories.join("\n")} onChange={(e) => setF({ ...cur, revenueCategories: e.target.value.split("\n") })} />
+      </Field>
+      <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+        PayPal e Satispay sono predisposti ma non attivi: l’attivazione richiede l’integrazione e credenziali dedicate nei Secrets. Nessun pagamento viene avviato da questi metodi.
+      </p>
       <ErrorBox error={err} />
       {me?.role === "admin" ? <button className="btn-primary" onClick={save}>Salva</button> : <p className="text-xs text-slate-500">Solo l'amministratore modifica i pagamenti.</p>}
     </div>

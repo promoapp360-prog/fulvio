@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Route, Switch, useLocation, Redirect } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Dog, Star, Home, ShoppingBag, CreditCard, Bell, UserCog, LogOut, Plus, Pencil, Trash2 } from "lucide-react";
@@ -118,6 +118,13 @@ function Appointments() {
     try { await post(`/api/account/appointments/${id}/action`, { action, reason }); qc.invalidateQueries({ queryKey: ["acc-apps"] }); toast("Fatto"); } catch (e: any) { toast(e.message, "err"); }
   };
   const pay = async (id: number) => { try { const r = await post(`/api/account/appointments/${id}/pay`); window.location.href = r.url; } catch (e: any) { toast(e.message, "err"); } };
+  const bankTransfer = async (id: number) => {
+    try {
+      await post(`/api/account/appointments/${id}/bank-transfer`, { requestKey: crypto.randomUUID() });
+      qc.invalidateQueries({ queryKey: ["acc-payments"] });
+      window.location.href = "/account/pagamenti";
+    } catch (error: any) { toast(error.message, "err"); }
+  };
   const sendChange = async () => {
     setErr(null);
     try { await post(`/api/account/appointments/${changeFor.id}/change-request`, msg); setChangeFor(null); toast("Richiesta inviata al salone"); qc.invalidateQueries({ queryKey: ["acc-apps"] }); } catch (e) { setErr(e); }
@@ -145,7 +152,11 @@ function Appointments() {
       {a.status === "attesa_pagamento" && (
         <div className="mt-3 rounded-xl bg-sky-50 p-3 text-sm">
           Pagamento richiesto: <b>{a.paymentMode === "saldo" ? euro(a.finalPriceCents ?? a.estimatedPriceCents) : euro(a.depositCents)}</b> ({a.paymentMode === "saldo" ? "saldo" : "acconto"}){a.paidCents > 0 && <> · già versati {euro(a.paidCents)}</>}
-          <div className="mt-2"><button className="btn-primary btn-sm" onClick={() => pay(a.id)}>Paga online</button></div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {ps?.onlinePayments && <button className="btn-primary btn-sm" onClick={() => pay(a.id)}>Paga online</button>}
+            {ps?.bankTransfer?.enabled && <button className="btn-outline btn-sm" onClick={() => bankTransfer(a.id)}>Paga con bonifico</button>}
+            {!ps?.onlinePayments && !ps?.bankTransfer?.enabled && <p>Contatta il salone per concordare il pagamento.</p>}
+          </div>
         </div>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
@@ -330,12 +341,47 @@ function Orders() {
 }
 
 function Payments() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { data: settings } = usePublicSettings();
+  const [uploading, setUploading] = useState<number | null>(null);
+  const uploadInputs = useRef<Record<number, HTMLInputElement | null>>({});
   const { data, isLoading } = useQuery<any[]>({ queryKey: ["acc-payments"], queryFn: () => get("/api/account/payments") });
+  const upload = async (paymentId: number, file: File) => {
+    if (file.size > 5_000_000) { toast("Scegli un file inferiore a 5 MB.", "err"); return; }
+    setUploading(paymentId);
+    try {
+      const form = new FormData(); form.append("file", file);
+      await api(`/api/account/payments/${paymentId}/receipt`, { form });
+      qc.invalidateQueries({ queryKey: ["acc-payments"] });
+      toast("Contabile caricata: il salone verificherà l’accredito.");
+    } catch (error: any) { toast(error.message, "err"); }
+    finally { setUploading(null); }
+  };
   if (isLoading) return <Spinner />;
   if (!data?.length) return <Empty>Nessun pagamento registrato.</Empty>;
+  const bank = settings?.bankTransfer;
   return (
-    <div className="overflow-x-auto"><table className="table-dp"><thead><tr><th>Data</th><th>Tipo</th><th>Metodo</th><th>Importo</th><th>Stato</th></tr></thead>
+    <div className="space-y-4">
+      {data.filter((payment) => payment.method === "bonifico" && payment.status === "in_attesa").map((payment) => (
+        <section className="card space-y-3" key={payment.id}>
+          <h2 className="font-bold">Bonifico in attesa · {euro(payment.amountCents)}</h2>
+          <p className="text-sm text-slate-600">{payment.appointmentId ? `Appuntamento #${payment.appointmentId}` : payment.orderId ? `Ordine #${payment.orderId}` : payment.reason}</p>
+          {bank?.enabled ? <dl className="space-y-2 rounded-xl bg-brand-sky p-3 text-sm">
+            <div><dt className="font-bold">Intestatario</dt><dd>{bank.accountHolder}</dd></div>
+            <div><dt className="font-bold">IBAN</dt><dd className="break-all select-all">{bank.iban}</dd></div>
+            <div><dt className="font-bold">Causale</dt><dd>{bank.referenceTemplate ? bank.referenceTemplate.replaceAll("{pagamento}", String(payment.id)).replaceAll("{appuntamento}", String(payment.appointmentId || "")).replaceAll("{ordine}", String(payment.orderId || "")) : `Dog’s Planet · pagamento #${payment.id}${payment.appointmentId ? ` · appuntamento #${payment.appointmentId}` : payment.orderId ? ` · ordine #${payment.orderId}` : ""}`}</dd></div>
+            {bank.instructions && <div><dt className="font-bold">Istruzioni</dt><dd className="whitespace-pre-line">{bank.instructions}</dd></div>}
+          </dl> : <p className="text-sm">Contatta il salone per ricevere le coordinate aggiornate.</p>}
+          <p className="text-xs text-slate-600">Puoi allegare la contabile, ma il pagamento risulterà ricevuto solo dopo la verifica del salone. PDF, JPG, PNG o WebP, massimo 5 MB. Documento privato. In alternativa inviala a <a className="underline" href="mailto:info@dogsplanet.it">info@dogsplanet.it</a> indicando il numero di pagamento.</p>
+          <button type="button" className="btn-outline scroll-mt-40" disabled={uploading !== null} onClick={() => uploadInputs.current[payment.id]?.click()}>{uploading === payment.id ? "Caricamento…" : payment.hasReceipt ? "Sostituisci contabile" : "Allega contabile facoltativa"}</button>
+          <input hidden ref={(node) => { uploadInputs.current[payment.id] = node; }} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" disabled={uploading !== null} aria-label={`Contabile pagamento ${payment.id}`} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) upload(payment.id, file); }} />
+          {payment.hasReceipt && <a className="ml-2 inline-block text-sm font-bold underline" href={`/api/account/payments/${payment.id}/receipt`}>Scarica la contabile</a>}
+        </section>
+      ))}
+      <div className="overflow-x-auto"><table className="table-dp"><thead><tr><th>Data</th><th>Tipo</th><th>Metodo</th><th>Importo</th><th>Stato</th></tr></thead>
       <tbody>{data.map((p) => <tr key={p.id}><td>{fmtDate(p.paidAt ?? p.createdAt)}</td><td>{PAYMENT_KINDS[p.kind]}</td><td>{p.methodLabel || PAYMENT_METHODS[p.method]}</td><td className="font-bold">{p.kind === "rimborso" ? "−" : ""}{euro(p.amountCents)}</td><td>{p.status}</td></tr>)}</tbody></table></div>
+    </div>
   );
 }
 

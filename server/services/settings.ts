@@ -24,6 +24,16 @@ export const DEFAULT_SETTINGS = {
     depositPercent: 30,
     onlineEnabled: false,     // si attiva solo con STRIPE_SECRET_KEY impostata
     customMethods: [] as string[],
+    revenueCategories: ["Toelettatura servita", "Self-service", "Pensione", "Shop", "Altro"],
+    bankTransfer: {
+      enabled: false,
+      accountHolder: "",
+      iban: "",
+      referenceTemplate: "",
+      instructions: "",
+    },
+    paypalEnabled: false,
+    satispayEnabled: false,
   },
   loyalty: {
     enabled: true,
@@ -146,6 +156,15 @@ export async function publicSettings() {
     cancellation: { cancelHours: s.cancellation.cancelHours, rescheduleHours: s.cancellation.rescheduleHours, depositPolicy: s.cancellation.depositPolicy },
     loyaltyRules: { pointValueCents: s.loyalty.pointValueCents, minRedeemPoints: s.loyalty.minRedeemPoints, expiryMode: s.loyalty.expiryMode },
     boarding: s.boarding,
+    bankTransfer: s.payments.bankTransfer.enabled && s.payments.bankTransfer.accountHolder.trim() && s.payments.bankTransfer.iban.trim()
+      ? {
+          enabled: true,
+          accountHolder: s.payments.bankTransfer.accountHolder,
+          iban: s.payments.bankTransfer.iban,
+          referenceTemplate: s.payments.bankTransfer.referenceTemplate,
+          instructions: s.payments.bankTransfer.instructions,
+        }
+      : { enabled: false },
     pushConfigured: pushConfiguration.configured || (!!process.env.ONESIGNAL_APP_ID && !!process.env.ONESIGNAL_APP_API_KEY && s.onesignal.enabled),
     pushPublicKey: pushConfiguration.publicKey,
     oneSignalEnabled: !!process.env.ONESIGNAL_APP_ID && !!process.env.ONESIGNAL_APP_API_KEY && s.onesignal.enabled,

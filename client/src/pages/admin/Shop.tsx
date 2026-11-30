@@ -199,6 +199,7 @@ export function Boarding() {
       <Modal open={!!edit} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
         {edit && <div className="space-y-3">
           <p className="text-sm"><b>{fmtDay(edit.startDate)} → {fmtDay(edit.endDate)}</b> · {BOARDING_STATUS[edit.status]} · ricevuta il {fmtDate(edit.createdAt)}</p>
+          <p className="rounded-xl bg-slate-50 p-3 text-sm">Incassato: <b>{euro(edit.paidCents || 0)}</b> · Residuo: <b>{euro(edit.outstandingCents || 0)}</b></p>
           {edit.needs && <p className="rounded-xl bg-brand-sky p-3 text-sm"><b>Esigenze:</b> {edit.needs}</p>}
           {edit.customerNotes && <p className="rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-line"><b>Note cliente:</b> {edit.customerNotes}</p>}
           <div className="grid gap-3 sm:grid-cols-2">
@@ -232,13 +233,16 @@ export function Boarding() {
 }
 
 /** Vendita al banco: scarico magazzino, incasso, punti al cliente. */
-function CounterSale({ onClose }: { onClose: () => void }) {
+export function CounterSale({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [q, setQ] = useState("");
   const [cq, setCq] = useState("");
+  const [serviceQ, setServiceQ] = useState("");
   const { data: prods } = useQuery<any>({ queryKey: ["cs-prod", q], queryFn: () => get(`/api/admin/products?q=${encodeURIComponent(q)}&pageSize=15&active=true`), enabled: q.length >= 2 });
   const { data: custs } = useQuery<any>({ queryKey: ["cs-cust", cq], queryFn: () => get(`/api/admin/customers?q=${encodeURIComponent(cq)}&pageSize=8`).catch(() => ({ rows: [] })), enabled: cq.length >= 2 });
+  const { data: servicesList } = useQuery<any[]>({ queryKey: ["cs-services"], queryFn: () => get("/api/admin/services") });
+  const { data: settings } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings") });
   const [cust, setCust] = useState<any>(null);
   const [lines, setLines] = useState<any[]>([]);
   const [pick, setPick] = useState<any>(null);
@@ -247,13 +251,36 @@ function CounterSale({ onClose }: { onClose: () => void }) {
   const [promo, setPromo] = useState("");
   const [points, setPoints] = useState(0);
   const [err, setErr] = useState<unknown>(null);
-  const addLine = (p: any, v: any | null) => { setLines([...lines, { productId: p.id, variantId: v?.id ?? null, name: v ? `${p.name} – ${v.name}` : p.name, qty: 1, unit: v?.priceCents ?? p.salePriceCents ?? p.priceCents }]); setPick(null); setQ(""); };
-  const total = lines.reduce((a, l) => a + l.qty * l.unit, 0);
+  const [saving, setSaving] = useState(false);
+  const [requestKey] = useState(() => crypto.randomUUID());
+  const categories: string[] = settings?.payments?.revenueCategories || ["Toelettatura servita", "Self-service", "Pensione", "Shop", "Altro"];
+  const addLine = (p: any, v: any | null) => {
+    setLines((old) => [...old, { itemType: "product", productId: p.id, variantId: v?.id ?? null, serviceId: null, name: v ? `${p.name} – ${v.name}` : p.name, qty: 1, unit: v?.priceCents ?? p.salePriceCents ?? p.priceCents, discount: 0, category: categories.includes("Shop") ? "Shop" : "Altro" }]);
+    setPick(null); setQ("");
+  };
+  const addService = (service: any) => {
+    setLines((old) => [...old, { itemType: "service", productId: null, variantId: null, serviceId: service.id, name: service.name, qty: 1, unit: service.priceCents ?? 0, discount: 0, category: categories.includes("Toelettatura servita") ? "Toelettatura servita" : "Altro" }]);
+    setServiceQ("");
+  };
+  const setLine = (index: number, key: string, value: any) => setLines((old) => old.map((line, i) => i === index ? { ...line, [key]: value } : line));
+  const gross = lines.reduce((sum, line) => sum + line.qty * line.unit, 0);
+  const discounts = lines.reduce((sum, line) => sum + line.discount, 0);
+  const total = Math.max(0, gross - discounts);
   const submit = async () => {
     setErr(null);
-    try { const o = await post("/api/admin/orders/counter-sale", { customerId: cust?.id ?? null, items: lines.map((l) => ({ productId: l.productId, variantId: l.variantId, qty: l.qty })), method, promoCode: promo || null, pointsToUse: points });
-      toast(`Vendita #${o.id} registrata`); qc.invalidateQueries({ queryKey: ["admin-orders"] }); onClose(); }
-    catch (e) { setErr(e); }
+    setSaving(true);
+    try {
+      const o = await post("/api/admin/orders/counter-sale", {
+        customerId: cust?.id ?? null, requestKey,
+        lines: lines.map((line) => ({
+          itemType: line.itemType, productId: line.productId, variantId: line.variantId, serviceId: line.serviceId,
+          qty: line.qty, unitPriceCents: line.unit, lineDiscountCents: line.discount, category: line.category,
+        })),
+        method, promoCode: promo || null, pointsToUse: method === "bonifico" ? 0 : points,
+      });
+      toast(o.paymentPending ? `Vendita #${o.id} in attesa di conferma del bonifico` : `Vendita #${o.id} registrata`);
+      qc.invalidateQueries(); onClose();
+    } catch (e) { setErr(e); setSaving(false); }
   };
   return (
     <Modal open onClose={onClose} title="Vendita in negozio" wide>
@@ -263,21 +290,42 @@ function CounterSale({ onClose }: { onClose: () => void }) {
             <input className="input" placeholder="Cerca cliente" value={cq} onChange={(e) => setCq(e.target.value)} />
             {custs?.rows?.map((c: any) => <button key={c.id} className="block w-full px-3 py-1 text-left text-sm hover:bg-brand-sky" onClick={() => setCust(c)}>{c.lastName} {c.firstName} · {c.phone}</button>)}</>}
         </Field>
-        <Field label="Aggiungi prodotto">
-          <input className="input" placeholder="Nome, codice o codice a barre" value={q} onChange={(e) => setQ(e.target.value)} />
-          {!pick && prods?.rows?.map((p: any) => <button key={p.id} className="block w-full px-3 py-1 text-left text-sm hover:bg-brand-sky" onClick={() => setPick(p)}>{p.name} · {euro(p.salePriceCents ?? p.priceCents)} · giac. {p.stock}</button>)}
-          {pick && (vars?.length ? <div className="mt-1 space-y-1">{vars.filter((v) => v.active).map((v) => <button key={v.id} className="block w-full rounded-lg border px-3 py-1 text-left text-sm" onClick={() => addLine(pick, v)}>{pick.name} – {v.name} (giac. {v.stock})</button>)}</div>
-            : vars && <button className="btn-outline btn-sm mt-1" onClick={() => addLine(pick, null)}>Aggiungi {pick.name}</button>)}
-        </Field>
-        {lines.length > 0 && <table className="table-dp"><tbody>{lines.map((l, i) => <tr key={i}><td>{l.name}</td><td><input type="number" min={1} className="input w-20" value={l.qty} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x))} /></td><td>{euro(l.qty * l.unit)}</td><td><button className="text-red-600" onClick={() => setLines(lines.filter((_, j) => j !== i))}>✕</button></td></tr>)}</tbody></table>}
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Aggiungi prodotto">
+            <input className="input" placeholder="Nome, codice o codice a barre" value={q} onChange={(e) => setQ(e.target.value)} />
+            {!pick && prods?.rows?.map((p: any) => <button key={p.id} className="block w-full px-3 py-2 text-left text-sm hover:bg-brand-sky" onClick={() => setPick(p)}>{p.name} · {euro(p.salePriceCents ?? p.priceCents)} · giac. {p.stock}</button>)}
+            {pick && (vars?.length ? <div className="mt-1 space-y-1">{vars.filter((v) => v.active).map((v) => <button key={v.id} className="block w-full rounded-lg border px-3 py-2 text-left text-sm" onClick={() => addLine(pick, v)}>{pick.name} – {v.name} · {euro(v.priceCents ?? pick.salePriceCents ?? pick.priceCents)} · giac. {v.stock}</button>)}</div>
+              : vars && <button className="btn-outline btn-sm mt-1" onClick={() => addLine(pick, null)}>Aggiungi {pick.name}</button>)}
+          </Field>
+          <Field label="Aggiungi prestazione attiva">
+            <input className="input" placeholder="Cerca nel catalogo prestazioni" value={serviceQ} onChange={(e) => setServiceQ(e.target.value)} />
+            {serviceQ.length >= 2 && (servicesList || []).filter((service) => service.active && service.name.toLocaleLowerCase("it").includes(serviceQ.toLocaleLowerCase("it"))).slice(0, 8).map((service) => (
+              <button key={service.id} className="block w-full px-3 py-2 text-left text-sm hover:bg-brand-sky" onClick={() => addService(service)}>
+                {service.name} · {service.priceCents == null ? "prezzo da inserire" : euro(service.priceCents)}
+              </button>
+            ))}
+          </Field>
+        </div>
+        {lines.length > 0 && <div className="space-y-2">
+          {lines.map((line, i) => <div key={`${line.itemType}-${line.productId || line.serviceId}-${i}`} className="grid gap-2 rounded-xl border p-3 sm:grid-cols-6 sm:items-end">
+            <div className="min-w-0 sm:col-span-6"><p className="break-words font-bold">{line.name}</p><p className="text-xs text-slate-500">{line.itemType === "service" ? "Prestazione" : "Prodotto"}</p></div>
+            <Field label="Quantità" className="min-w-0 sm:col-span-2"><input type="number" min={1} max={500} className="input" value={line.qty} onChange={(e) => setLine(i, "qty", Math.max(1, Number(e.target.value) || 1))} /></Field>
+            <Field label="Prezzo unitario (€)" className="min-w-0 sm:col-span-2"><MoneyInput value={line.unit} onChange={(value) => setLine(i, "unit", value ?? 0)} /></Field>
+            <Field label="Sconto riga (€)" className="min-w-0 sm:col-span-2"><MoneyInput value={line.discount} onChange={(value) => setLine(i, "discount", value ?? 0)} /></Field>
+            <div className="flex items-center justify-between gap-2 sm:col-span-6"><p className="font-bold">{euro(Math.max(0, line.qty * line.unit - line.discount))}</p><button className="btn-ghost btn-sm text-red-600" aria-label={`Rimuovi ${line.name}`} onClick={() => setLines(lines.filter((_, j) => j !== i))}>Rimuovi</button></div>
+            <Field label="Categoria economica" className="sm:col-span-6"><select className="input" value={line.category} onChange={(e) => setLine(i, "category", e.target.value)}>{categories.map((category) => <option key={category} value={category}>{category}</option>)}</select></Field>
+          </div>)}
+        </div>}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Metodo di pagamento"><select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>{Object.entries(PAYMENT_METHODS).filter(([k]) => k !== "online").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
           <Field label="Codice sconto"><input className="input" value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase())} /></Field>
-          {cust && <Field label="Punti da usare"><input type="number" min={0} className="input" value={points} onChange={(e) => setPoints(Math.max(0, Number(e.target.value) || 0))} /></Field>}
+          {cust && method !== "bonifico" && <Field label="Punti da usare"><input type="number" min={0} className="input" value={points} onChange={(e) => setPoints(Math.max(0, Number(e.target.value) || 0))} /></Field>}
         </div>
-        <p className="text-right text-lg font-bold">Totale prima di sconti {euro(total)}</p>
+        {method === "bonifico" && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Il bonifico resta in attesa di verifica. Non viene registrato come incassato e il magazzino non viene scaricato finché l’Admin non lo conferma.</p>}
+        <p className="text-right text-lg font-bold">Totale righe {euro(total)}</p>
+        {(promo || points > 0) && <p className="text-right text-xs text-slate-500">Codice sconto e punti vengono verificati e applicati al salvataggio, soltanto sulla parte prodotto.</p>}
         <ErrorBox error={err} />
-        <button className="btn-primary" disabled={!lines.length} onClick={submit}>Registra vendita e incasso</button>
+        <button className="btn-primary" disabled={!lines.length || saving} onClick={submit}>{saving ? "Salvataggio…" : method === "bonifico" ? "Registra vendita in attesa di bonifico" : "Registra vendita e incasso"}</button>
       </div>
     </Modal>
   );

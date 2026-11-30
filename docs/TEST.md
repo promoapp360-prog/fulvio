@@ -1,5 +1,44 @@
 # Esiti dei test – Dog's Planet
 
+## Allineamento contabilità e pagamenti — 30/11/2026
+
+- Verificati conteggi uguali fra Dashboard, Pagamenti e Statistiche per gli
+  stessi intervalli, sia giorno sia mese: esclusi movimenti in attesa, inclusi
+  self-service e rimborsi negativi; acconti non sommati due volte.
+- Vendita mista di prodotti/prestazioni con quantità e sconti: ordine e incasso
+  unici anche con invii concorrenti, ripartizione esatta fra categorie, scarico
+  una volta sola e rollback con stock insufficiente.
+- Bonifico di vendita in attesa senza scarico né incasso; conferma manuale
+  autorizzata, protezione dal secondo clic; blocco dello stato ordine per
+  impedire di aggirare la verifica.
+- Bonifico appuntamento limitato al proprietario, residuo calcolato dal server,
+  deduplicazione e rifiuto senza alterare l'incassato.
+- Saldo ordine in due movimenti manuali: scarico solo a copertura completa,
+  annullamento del bonifico sostituito, rimborso limitato al ricevuto e
+  annullamento tracciato con residuo ricalcolato.
+- Upload reale di PDF sintetico nello storage, download per proprietario/admin,
+  rifiuto di accesso ad altro cliente/anonimo, URL pubblico inesistente,
+  risposta allegato con `private, no-store`. File sintetico eliminato.
+- Verificati ricerca con dettagli cliente/animale/prestazioni e cambio giornata
+  al confine UTC/Europe/Rome. PayPal/Satispay online restano non attivabili.
+- Test d'integrazione in `tests/accounting.integration.ts`, fixture sintetiche
+  eliminate e impronta dei record preesistenti invariata.
+- Suite: 124 test superati. TypeScript, build e controllo schema superati
+  (59 tabelle, 728 colonne). Migrazioni soltanto in sviluppo; nessun dump locale,
+  modifica di produzione o pubblicazione. Nessun pagamento o messaggio reale.
+- Browser autenticato desktop e mobile 390×844: vendita mista da 65 €, bonifico
+  in attesa senza scarico, upload/download del PDF privato dall'area cliente,
+  conferma admin con nota, ordine completato e scarico -2 una sola volta.
+  Riconciliato il delta di 65 € nelle tre viste; fixture e contabile eliminate.
+  Tabella con scorrimento interno e modale utilizzabile su mobile.
+- Dopo il passaggio browser, separati i campi/totali delle righe della modale
+  desktop e sostituita la label di upload con un pulsante esplicito, per evitare
+  che il file input nascosto sia il bersaglio del clic. Queste due rifiniture
+  sono state controllate nel codice e in compilazione, non con un secondo
+  passaggio browser. Il selettore nativo di file su telefono fisico non è testato.
+- Il bonifico richiede coordinate effettive da configurare dal titolare.
+  Nessuna installazione PWA su telefono fisico o verifica bancaria reale eseguita.
+
 ## Aggiornamento delle PWA aperte e installate — 24/11/2026
 
 - Ogni build genera una versione distinta del service worker, anche se cambia

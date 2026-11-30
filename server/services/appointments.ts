@@ -17,6 +17,7 @@ import type { Request } from "express";
 import type { z } from "zod";
 import { appointmentRequestSchema, bookingServiceIds, customerDogSchema } from "../../shared/customer-booking";
 import { notifyAppointmentConfirmed } from "./appointment-mail";
+import { paidAmountFor } from "./accounting";
 
 export async function logEvent(tx: any, appointmentId: number, actorId: number | null, action: string, from: string | null, to: string | null, data: Record<string, unknown> = {}) {
   await tx.insert(appointmentEvents).values({ appointmentId, actorId, action, fromStatus: from, toStatus: to, data });
@@ -165,10 +166,7 @@ async function loadFull(id: number) {
 }
 
 export async function paidTotal(appointmentId: number, tx: any = db) {
-  const [r] = await tx.select({
-    paid: sql<number>`coalesce(sum(case when ${payments.kind} = 'rimborso' then -${payments.amountCents} else ${payments.amountCents} end), 0)::int`,
-  }).from(payments).where(and(eq(payments.appointmentId, appointmentId), eq(payments.status, "pagato")));
-  return r?.paid ?? 0;
+  return paidAmountFor("appointmentId", appointmentId, tx);
 }
 
 type ActionInput = {

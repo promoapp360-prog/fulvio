@@ -84,6 +84,24 @@ export async function readStored(key: string): Promise<Buffer | null> {
   return fs.readFileSync(full);
 }
 
+/** Financial attachments never get a public file URL. Require persistent storage. */
+export async function storePrivateUpload(buffer: Buffer, mime: string): Promise<StoredFile> {
+  if (!await client()) throw new HttpError(503, "Lo spazio privato per le contabili non è configurato.");
+  if (!buffer.length || buffer.length > 5_000_000) throw new HttpError(400, "La contabile deve essere inferiore a 5 MB.");
+  if (mime === "application/pdf") {
+    if (!buffer.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new HttpError(400, "Il file PDF non è valido.");
+    const key = await persist(buffer, "payment-receipts", "pdf");
+    return { key, mime, size: buffer.length, url: "" };
+  }
+  if (!["image/jpeg", "image/png", "image/webp"].includes(mime)) throw new HttpError(400, "Carica un PDF oppure una foto JPG, PNG o WebP.");
+  const image = sharp(buffer, { failOn: "error", limitInputPixels: 24_000_000 });
+  const meta = await image.metadata().catch(() => { throw new HttpError(400, "La foto non è valida."); });
+  if (!["jpeg", "png", "webp"].includes(meta.format || "")) throw new HttpError(400, "La foto non è valida.");
+  const out = await image.rotate().resize({ width: 1800, height: 1800, fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
+  const key = await persist(out, "payment-receipts", "webp");
+  return { key, mime: "image/webp", size: out.length, url: "" };
+}
+
 export async function deleteStored(key: string) {
   const c = await client();
   if (c) await c.delete(key).catch(() => {});

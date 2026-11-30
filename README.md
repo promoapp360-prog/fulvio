@@ -9,6 +9,7 @@ email e push, promozioni, statistiche, SEO, utenti e permessi, predisposizione a
 - Esiti dei test: [`docs/TEST.md`](docs/TEST.md)
 - Dati fiscali, informative in bozza, inventario cookie e checklist pre-pubblicazione: [`docs/legal-readiness.md`](docs/legal-readiness.md).
 - Listino e Fidelity, clienti Self-Service, recupero punti e scadenze: [`docs/fidelity-management.md`](docs/fidelity-management.md).
+- Incassi, vendite miste, ripartizione per categoria e bonifici privati: [`docs/accounting.md`](docs/accounting.md).
 
 ---
 

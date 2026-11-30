@@ -32,7 +32,7 @@ export function Stats() {
   const [f, setF] = useState({ serviceId: "", operatorId: "", method: "", category: "", channel: "" });
   const { data: ops } = useAdminOperators();
   const { data: services } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services").catch(() => []) });
-  const { data: cats } = useQuery<any>({ queryKey: ["categories-all"], queryFn: () => get("/api/admin/categories?pageSize=100").catch(() => ({ rows: [] })) });
+  const { data: settings } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings") });
   const qs = `from=${from}&to=${to}` + Object.entries(f).filter(([, v]) => v).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
   const { data, isLoading, error } = useQuery<any>({ queryKey: ["stats", qs], queryFn: () => get(`/api/admin/stats?${qs}`) });
   const weekStart = addDaysISO(today, -((weekdayISO(today) + 6) % 7));
@@ -56,19 +56,31 @@ export function Stats() {
           <select className="input" value={f.serviceId} onChange={(e) => setF({ ...f, serviceId: e.target.value })} aria-label="Servizio"><option value="">Tutti i servizi</option>{services?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
           <select className="input" value={f.operatorId} onChange={(e) => setF({ ...f, operatorId: e.target.value })} aria-label="Operatore"><option value="">Tutti gli operatori</option>{ops?.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
           <select className="input" value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })} aria-label="Pagamento"><option value="">Tutti i pagamenti</option>{Object.entries(PAYMENT_METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-          <select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} aria-label="Categoria"><option value="">Tutte le categorie</option>{cats?.rows?.map((c: any) => <option key={c.id} value={c.name}>{c.name}</option>)}</select>
+          <select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} aria-label="Categoria"><option value="">Tutte le categorie economiche</option>{settings?.payments?.revenueCategories?.map((category: string) => <option key={category} value={category}>{category}</option>)}</select>
           <select className="input" value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value })} aria-label="Canale"><option value="">Tutti i canali</option><option value="toelettatura">Toelettatura</option><option value="selfservice">Self-service</option><option value="shop_online">Shop online</option><option value="shop_negozio">Vendite in negozio</option><option value="pensione">Pensione</option></select>
         </div>
       </div>
       {error ? <Empty>{(error as Error).message}</Empty> : isLoading || !data ? <Spinner /> : (
         <div className="space-y-5">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Kpi label="Totale realmente incassato" value={euro(data.cashSummary.totalReceivedCents)} hint="Include self-service; rimborsi già sottratti" />
+            <Kpi label="Di cui acconti" value={euro(data.cashSummary.depositsCents)} hint="Già compresi nel totale, non da sommare" />
+            <Kpi label="Da incassare" value={euro(data.outstandingCents)} hint="Residuo attuale complessivo, non limitato al periodo" />
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <Kpi label="Toelettatura" value={euro(data.revenue.grooming)} hint={`di cui acconti ${euro(data.revenue.deposits)}`} />
+            <Kpi label="Toelettatura" value={euro(data.revenue.grooming)} />
             <Kpi label="Self-service" value={euro(data.selfservice.total)} hint={`${data.selfservice.n} registrazioni`} />
             <Kpi label="Shop" value={euro(data.revenue.shop)} />
             <Kpi label="Pensione" value={euro(data.revenue.boarding)} />
             <Kpi label="Rimborsi" value={euro(data.revenue.refunds)} />
           </div>
+          <section className="card">
+            <h2 className="mb-3 font-bold">Ripartizione degli incassi per categoria</h2>
+            <div className="grid gap-2 sm:grid-cols-2">{data.cashSummary.byCategory.map((row: any) => (
+              <div key={row.category} className="flex justify-between gap-3 border-b py-2 text-sm"><span>{row.category}</span><b>{euro(row.cents)}</b></div>
+            ))}</div>
+            <p className="mt-2 text-xs text-slate-500">Importi al netto di rimborsi e sconti. Le vendite miste vengono ripartite tra le righe, senza duplicare il pagamento.</p>
+          </section>
           <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <Kpi label="Da confermare" value={data.kpi.pending} /><Kpi label="Confermati" value={data.kpi.confirmed} /><Kpi label="Completati" value={data.kpi.completed} />
             <Kpi label="Annullati" value={data.kpi.cancelled} /><Kpi label="Assenze" value={data.kpi.noShows} /><Kpi label="Rifiutati" value={data.kpi.rejected} />
@@ -79,7 +91,7 @@ export function Stats() {
           </div>
           <div className="grid gap-5 lg:grid-cols-2">
             <div className="card"><h2 className="mb-3 font-bold">Incassi giornalieri</h2><Bars data={data.daily.map((d: any) => ({ label: fmtDay(d.day), value: d.cents }))} /></div>
-            <div className="card"><h2 className="mb-3 font-bold">Incassi mensili (12 mesi, escluso self-service)</h2><Bars data={data.monthly.map((m: any) => ({ label: m.month, value: m.payments }))} /></div>
+            <div className="card"><h2 className="mb-3 font-bold">Incassi mensili (12 mesi, incluso self-service)</h2><Bars data={data.monthly.map((m: any) => ({ label: m.month, value: m.payments }))} /></div>
             <div className="card"><h2 className="mb-3 font-bold">Incassi per servizio</h2><Bars color="#0B3D91" data={data.topServices.map((s: any) => ({ label: `${s.name} (${s.n})`, value: s.revenue }))} /></div>
             <div className="card"><h2 className="mb-3 font-bold">Self-service mensile</h2><Bars color="#00B6C8" data={data.selfserviceMonthly.map((m: any) => ({ label: m.month, value: m.cents }))} /></div>
             <div className="card"><h2 className="mb-3 font-bold">Per operatore</h2>

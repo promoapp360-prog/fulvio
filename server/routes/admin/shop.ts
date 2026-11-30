@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { and, asc, desc, eq, sql, lte, inArray, or, ilike } from "drizzle-orm";
 import { db } from "../../db";
-import { products, productVariants, productCategories, suppliers, stockMovements, orders, orderItems, users, boardingRequests, boardingEvents, dogs, payments } from "../../../shared/schema";
+import { products, productVariants, productCategories, suppliers, stockMovements, orders, orderItems, users, boardingRequests, boardingEvents, dogs, payments, services } from "../../../shared/schema";
 import { requirePerm } from "../../auth";
 import { crud } from "../../crud";
 import { audit } from "../../services/audit";
@@ -13,6 +13,7 @@ import { getSettings } from "../../services/settings";
 import { sendXlsx, sendPdf } from "../../services/exporter";
 import { h, HttpError, id, slugify, zOptStr, zDay, toCsv } from "../../util";
 import { ORDER_STATUS, BOARDING_STATUS } from "../../../shared/constants";
+import { paidAmountsFor } from "../../services/accounting";
 
 const r = Router();
 
@@ -132,13 +133,13 @@ r.get("/orders", requirePerm("shop"), h(async (req, res) => {
     .from(orders).leftJoin(users, eq(users.id, orders.customerId)).where(and(status ? eq(orders.status, status) : undefined, channel ? eq(orders.channel, channel) : undefined))
     .orderBy(desc(orders.createdAt)).limit(300);
   const ids = os.map((x) => x.o.id);
-  const [items, pays] = ids.length ? await Promise.all([
+  const [items, paid] = ids.length ? await Promise.all([
     db.select().from(orderItems).where(inArray(orderItems.orderId, ids)),
-    db.select().from(payments).where(and(inArray(payments.orderId, ids), eq(payments.status, "pagato"))),
-  ]) : [[], []];
+    paidAmountsFor("orderId", ids),
+  ]) : [[], new Map<number, number>()];
   res.json(os.map((x) => ({
     ...x.o, customer: x.customer, email: x.email, phone: x.phone, items: items.filter((i) => i.orderId === x.o.id),
-    paidCents: pays.filter((p) => p.orderId === x.o.id).reduce((a, p) => a + (p.kind === "rimborso" ? -p.amountCents : p.amountCents), 0),
+    paidCents: paid.get(x.o.id) || 0,
   })));
 }));
 
@@ -154,37 +155,127 @@ r.patch("/orders/:id", requirePerm("shop"), h(async (req, res) => {
 r.post("/orders/counter-sale", requirePerm("shop", "pagamenti"), h(async (req, res) => {
   const d = z.object({
     customerId: z.number().int().positive().nullable().optional(),
-    items: z.array(z.object({ productId: z.number().int().positive(), variantId: z.number().int().positive().nullable().optional(), qty: z.number().int().min(1).max(500) })).min(1).max(100),
+    items: z.array(z.object({ productId: z.number().int().positive(), variantId: z.number().int().positive().nullable().optional(), qty: z.number().int().min(1).max(500) })).max(100).optional(),
+    lines: z.array(z.object({
+      itemType: z.enum(["product", "service"]),
+      productId: z.number().int().positive().nullable().optional(),
+      variantId: z.number().int().positive().nullable().optional(),
+      serviceId: z.number().int().positive().nullable().optional(),
+      qty: z.number().int().min(1).max(500),
+      unitPriceCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+      lineDiscountCents: z.number().int().min(0).max(10_000_000).default(0),
+      category: z.string().trim().min(1).max(80).optional(),
+    })).max(100).optional(),
     method: z.enum(["contanti", "pos", "satispay", "bonifico_istantaneo", "bonifico", "altro"]), methodLabel: zOptStr(60),
     promoCode: zOptStr(40), pointsToUse: z.number().int().min(0).default(0), notes: zOptStr(1000),
+    requestKey: z.string().uuid().optional(),
   }).parse(req.body);
+  if (!d.lines?.length && !d.items?.length) throw new HttpError(400, "Aggiungi almeno un prodotto o una prestazione.");
   const s = await getSettings();
-  const order = await db.transaction(async (tx) => {
-    const { lines, subtotal, pointsBase } = await priceItems(tx, d.items, { onlineOnly: false });
-    const discount = await promoDiscount(tx, d.promoCode, subtotal);
+  const outcome = await db.transaction(async (tx) => {
+    if (d.requestKey) {
+      const [prior] = await tx.select().from(orders).where(eq(orders.adminSaleKey, d.requestKey));
+      if (prior) {
+        if (prior.adminSaleActorId !== req.user!.id) throw new HttpError(409, "Chiave vendita già utilizzata.");
+        return { order: prior, duplicate: true };
+      }
+    }
+    const inputLines = d.lines?.length ? d.lines : d.items!.map((item) => ({ ...item, itemType: "product" as const, unitPriceCents: null, lineDiscountCents: 0, category: "Shop" }));
+    const categories = new Set(s.payments.revenueCategories.map((name) => name.trim().toLocaleLowerCase("it-IT")));
+    for (const line of inputLines) {
+      const defaultCategory = line.itemType === "service" ? "Toelettatura servita" : "Shop";
+      const category = line.category || (categories.has(defaultCategory.toLocaleLowerCase("it-IT")) ? defaultCategory : "Altro");
+      if (!categories.has(category.toLocaleLowerCase("it-IT"))) throw new HttpError(400, "Categoria economica non attiva.");
+      if (line.lineDiscountCents > (line.unitPriceCents ?? 10_000_000) * line.qty) throw new HttpError(400, "Lo sconto supera l'importo della riga.");
+      if (line.itemType === "product" && !line.productId) throw new HttpError(400, "Seleziona un prodotto per ogni riga prodotto.");
+      if (line.itemType === "service" && !line.serviceId) throw new HttpError(400, "Seleziona una prestazione per ogni riga servizio.");
+    }
+    const productInputs = inputLines.filter((line) => line.itemType === "product").map((line) => ({
+        productId: line.productId!, variantId: line.variantId ?? null, qty: line.qty,
+    }));
+    const productPricing = productInputs.length
+      ? await priceItems(tx, productInputs, { onlineOnly: false })
+      : { lines: [], subtotal: 0, pointsBase: 0 };
+    const productCatalog = productInputs.length
+      ? await tx.select({ id: products.id, earnsPoints: products.earnsPoints }).from(products).where(inArray(products.id, productInputs.map((line) => line.productId)))
+      : [];
+    const eligibleProducts = new Set(productCatalog.filter((row) => row.earnsPoints).map((row) => row.id));
+    let productIndex = 0;
+    const normalizedLines: {
+      productId: number | null; variantId: number | null; serviceId: number | null;
+      itemType: string; category: string; name: string; qty: number; unitPriceCents: number; lineDiscountCents: number;
+    }[] = [];
+    for (const input of inputLines) {
+      if (input.itemType === "product") {
+        const priced = productPricing.lines[productIndex++];
+        const unitPriceCents = input.unitPriceCents ?? priced.unitPriceCents;
+        if (input.lineDiscountCents > unitPriceCents * input.qty) throw new HttpError(400, "Lo sconto supera l'importo della riga.");
+        normalizedLines.push({
+          ...priced, itemType: "product", serviceId: null, category: input.category || (categories.has("shop") ? "Shop" : "Altro"),
+          unitPriceCents, lineDiscountCents: input.lineDiscountCents,
+        });
+      } else {
+        const [service] = await tx.select().from(services).where(eq(services.id, input.serviceId!));
+        if (!service || !service.active) throw new HttpError(400, "Prestazione non disponibile.");
+        const unitPriceCents = input.unitPriceCents ?? service.priceCents;
+        if (unitPriceCents == null) throw new HttpError(400, `Inserisci il prezzo per ${service.name}.`);
+        if (input.lineDiscountCents > unitPriceCents * input.qty) throw new HttpError(400, "Lo sconto supera l'importo della riga.");
+        normalizedLines.push({
+          productId: null, variantId: null, serviceId: service.id, itemType: "service",
+          category: input.category || (categories.has("toelettatura servita") ? "Toelettatura servita" : "Altro"), name: service.name,
+          qty: input.qty, unitPriceCents, lineDiscountCents: input.lineDiscountCents,
+        });
+      }
+    }
+    const subtotal = normalizedLines.reduce((sum, line) => sum + line.unitPriceCents * line.qty, 0);
+    const lineDiscount = normalizedLines.reduce((sum, line) => sum + line.lineDiscountCents, 0);
+    const productNet = normalizedLines.filter((line) => line.itemType === "product").reduce((sum, line) => sum + line.unitPriceCents * line.qty - line.lineDiscountCents, 0);
+    const serviceNet = normalizedLines.filter((line) => line.itemType === "service").reduce((sum, line) => sum + line.unitPriceCents * line.qty - line.lineDiscountCents, 0);
+    if (d.promoCode && serviceNet > 0) throw new HttpError(400, "Il codice promozionale shop non si applica alle prestazioni.");
+    const promo = await promoDiscount(tx, d.promoCode, Math.max(0, productNet));
+    const discount = lineDiscount + promo;
     let pointsDiscount = 0;
     if (d.pointsToUse > 0) {
       if (!d.customerId) throw new HttpError(400, "Per usare i punti seleziona il cliente");
       if (!s.loyalty.pointValueCents) throw new HttpError(400, "Imposta il valore del punto in Impostazioni → Fidelity");
-      pointsDiscount = Math.min(d.pointsToUse * s.loyalty.pointValueCents, subtotal - discount);
+      pointsDiscount = Math.min(d.pointsToUse * s.loyalty.pointValueCents, Math.max(0, productNet - promo));
+      if (pointsDiscount <= 0 || d.pointsToUse * s.loyalty.pointValueCents > Math.max(0, productNet - promo)) throw new HttpError(400, "I punti richiesti superano il valore dei prodotti scontabili.");
     }
     const total = subtotal - discount - pointsDiscount;
+    const bankTransferPending = d.method === "bonifico" && total > 0;
+    if (bankTransferPending && d.pointsToUse > 0) throw new HttpError(400, "Per usare punti Fidelity scegli un metodo già incassato; il bonifico deve ancora essere verificato.");
     const [o] = await tx.insert(orders).values({
-      customerId: d.customerId ?? null, channel: "negozio", status: "completato", subtotalCents: subtotal, discountCents: discount, totalCents: total,
+      customerId: d.customerId ?? null, adminSaleKey: d.requestKey, adminSaleActorId: req.user!.id,
+      channel: "negozio", status: bankTransferPending ? "in_attesa" : "completato", subtotalCents: subtotal, discountCents: discount, totalCents: total,
       promoCode: d.promoCode, delivery: "ritiro", notes: d.notes, pointsUsed: d.pointsToUse, pointsDiscountCents: pointsDiscount,
-    }).returning();
-    await tx.insert(orderItems).values(lines.map((l) => ({ ...l, orderId: o.id })));
-    await commitStock(tx, o.id, req.user!.id, "vendita_negozio");
-    if (d.pointsToUse > 0) {
+    }).onConflictDoNothing({ target: orders.adminSaleKey }).returning();
+    if (!o) {
+      const [prior] = await tx.select().from(orders).where(eq(orders.adminSaleKey, d.requestKey!));
+      if (!prior || prior.adminSaleActorId !== req.user!.id) throw new HttpError(409, "La vendita è già stata registrata.");
+      return { order: prior, duplicate: true };
+    }
+    await tx.insert(orderItems).values(normalizedLines.map((line) => ({ ...line, orderId: o.id })));
+    if (!bankTransferPending) await commitStock(tx, o.id, req.user!.id, "vendita_negozio");
+    if (d.pointsToUse > 0 && !bankTransferPending) {
       const card = await ensureCard(d.customerId!, tx);
       await redeem(card.id, d.pointsToUse, `Sconto punti – vendita #${o.id}`, { orderId: o.id, valueCents: pointsDiscount, createdBy: req.user!.id }, tx);
     }
-    if (total > 0) await tx.insert(payments).values({ orderId: o.id, customerId: d.customerId ?? null, kind: "totale", method: d.method, methodLabel: d.methodLabel, amountCents: total, status: "pagato", paidAt: new Date(), reason: `Vendita al banco #${o.id}`, createdBy: req.user!.id });
-    if (d.customerId) await awardForAmount(d.customerId, Math.max(0, Math.min(pointsBase, total)), `Acquisto in negozio #${o.id}`, { orderId: o.id, createdBy: req.user!.id, target: "shop" }, tx);
-    return o;
+    if (total > 0) await tx.insert(payments).values({
+      orderId: o.id, customerId: d.customerId ?? null, kind: "totale", method: d.method, methodLabel: d.methodLabel,
+      amountCents: total, status: bankTransferPending ? "in_attesa" : "pagato",
+      paidAt: bankTransferPending ? null : new Date(),
+      reason: `Vendita al banco #${o.id}`, createdBy: req.user!.id,
+    });
+    if (d.customerId && !bankTransferPending) {
+      const pointsBase = normalizedLines.filter((line) => line.itemType === "product" && eligibleProducts.has(line.productId!))
+        .reduce((sum, line) => sum + Math.max(0, line.unitPriceCents * line.qty - line.lineDiscountCents), 0);
+      await awardForAmount(d.customerId, Math.max(0, Math.min(pointsBase, total)), `Acquisto in negozio #${o.id}`, { orderId: o.id, createdBy: req.user!.id, target: "shop" }, tx);
+    }
+    return { order: o, duplicate: false };
   });
-  await audit(req, "counter_sale", "order", order.id, d);
-  res.status(201).json(order);
+  if (outcome.duplicate) return res.json(outcome.order);
+  await audit(req, "counter_sale", "order", outcome.order.id, { ...d, paymentPending: d.method === "bonifico" });
+  res.status(201).json({ ...outcome.order, paymentPending: d.method === "bonifico" });
 }));
 
 // ---------- pensione casalinga ----------
@@ -194,8 +285,16 @@ r.get("/boarding", requirePerm("pensione"), h(async (req, res) => {
     .from(boardingRequests).innerJoin(dogs, eq(dogs.id, boardingRequests.dogId)).innerJoin(users, eq(users.id, boardingRequests.customerId))
     .where(status ? eq(boardingRequests.status, status) : undefined).orderBy(desc(boardingRequests.startDate)).limit(300);
   const ids = rows.map((x) => x.b.id);
-  const events = ids.length ? await db.select().from(boardingEvents).where(inArray(boardingEvents.boardingId, ids)).orderBy(asc(boardingEvents.id)) : [];
-  res.json(rows.map((x) => ({ ...x.b, dogName: x.dogName, dogSize: x.dogSize, customer: x.customer, phone: x.phone, events: events.filter((e) => e.boardingId === x.b.id) })));
+  const [events, paid] = ids.length ? await Promise.all([
+    db.select().from(boardingEvents).where(inArray(boardingEvents.boardingId, ids)).orderBy(asc(boardingEvents.id)),
+    paidAmountsFor("boardingId", ids),
+  ]) : [[], new Map<number, number>()];
+  res.json(rows.map((x) => ({
+    ...x.b, dogName: x.dogName, dogSize: x.dogSize, customer: x.customer, phone: x.phone,
+    paidCents: paid.get(x.b.id) || 0,
+    outstandingCents: Math.max(0, (x.b.priceCents || 0) - (paid.get(x.b.id) || 0)),
+    events: events.filter((e) => e.boardingId === x.b.id),
+  })));
 }));
 
 /** Azioni del salone: accettare, rifiutare, chiedere informazioni, proporre nuove date. Mai conferme automatiche. */

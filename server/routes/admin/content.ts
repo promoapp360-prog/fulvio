@@ -126,6 +126,51 @@ r.put("/settings/:key", h(async (req, res) => {
   }
   if (key === "staff") Object.assign(clean, z.object({ roundingStep: z.number().int().min(1).max(60), roundingMode: z.enum(["vicino", "difetto", "eccesso"]), payWeekday: z.number().int().min(0).max(6) }).partial().parse(clean));
   if (key === "pricing") Object.assign(clean, z.object({ hourlyRateCents: z.number().int().min(0).max(100_000) }).partial().parse(clean));
+  if (key === "payments") {
+    const ibanValid = (value: string) => {
+      const iban = value.replace(/\s+/g, "").toUpperCase();
+      if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
+      const rearranged = `${iban.slice(4)}${iban.slice(0, 4)}`;
+      let remainder = 0;
+      for (const char of rearranged) {
+        const digits = char >= "A" && char <= "Z" ? String(char.charCodeAt(0) - 55) : char;
+        for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97;
+      }
+      return remainder === 1;
+    };
+    const bankTransfer = z.object({
+      enabled: z.boolean(),
+      accountHolder: z.string().trim().max(120),
+      iban: z.string().trim().max(40),
+      referenceTemplate: z.string().trim().max(160),
+      instructions: z.string().trim().max(1000),
+    }).superRefine((value, ctx) => {
+      if (value.enabled && (!value.accountHolder?.trim() || !value.iban?.trim())) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["iban"], message: "Per attivare il bonifico inserisci intestatario e IBAN." });
+      }
+      if (value.iban?.trim() && !ibanValid(value.iban)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["iban"], message: "L'IBAN non supera il controllo di validità." });
+      }
+    });
+    const parsed = z.object({
+      defaultMode: z.enum(["nessuno", "acconto", "saldo", "negozio"]),
+      depositPercent: z.number().int().min(0).max(100),
+      onlineEnabled: z.boolean(),
+      customMethods: z.array(z.string().trim().min(1).max(60)).max(30),
+      revenueCategories: z.array(z.string().trim().min(1).max(80)).min(1).max(20),
+      bankTransfer,
+      paypalEnabled: z.boolean(),
+      satispayEnabled: z.boolean(),
+    }).partial().parse(clean);
+    if (parsed.paypalEnabled || parsed.satispayEnabled) {
+      throw new HttpError(400, "PayPal e Satispay restano disattivati finché non viene completata la configurazione tecnica dedicata.");
+    }
+    if (parsed.revenueCategories) {
+      const normalized = parsed.revenueCategories.map((item) => item.toLocaleLowerCase("it-IT"));
+      if (new Set(normalized).size !== normalized.length) throw new HttpError(400, "Le categorie economiche non possono essere duplicate.");
+    }
+    Object.assign(clean, parsed);
+  }
   if (key === "loyalty") Object.assign(clean, z.object({
     enabled: z.boolean(), pointsPerEuro: z.number().min(0).max(100), welcomePoints: z.number().int().min(0), birthdayPoints: z.number().int().min(0), earnOnServices: z.boolean(), earnOnProducts: z.boolean(),
     pointValueCents: z.number().int().min(0).max(10_000), minRedeemPoints: z.number().int().min(0), expiryMode: z.enum(["nessuna", "annuale", "fissa", "periodo"]),

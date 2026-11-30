@@ -26,7 +26,11 @@ export async function priceItems(tx: any, items: ItemInput[], opts: { onlineOnly
     const unit = v?.priceCents ?? p.salePriceCents ?? p.priceCents;
     subtotal += unit * i.qty;
     if (p.earnsPoints) pointsBase += unit * i.qty;
-    return { productId: p.id, variantId: v?.id ?? null, name: v ? `${p.name} – ${v.name}` : p.name, qty: i.qty, unitPriceCents: unit };
+    return {
+      productId: p.id, variantId: v?.id ?? null, serviceId: null,
+      itemType: "product", category: "Shop", lineDiscountCents: 0,
+      name: v ? `${p.name} – ${v.name}` : p.name, qty: i.qty, unitPriceCents: unit,
+    };
   });
   return { lines, subtotal, pointsBase };
 }
@@ -83,6 +87,10 @@ export async function setOrderStatus(orderId: number, status: string, actorId: n
     const [o0] = await tx.select().from(orders).where(eq(orders.id, orderId)).for("update");
     if (!o0) throw new HttpError(404, "Ordine non trovato");
     if (o0.status === "annullato") throw new HttpError(400, "Ordine già annullato");
+    if (STOCK_STATES.includes(status)) {
+      const [pendingTransfer] = (await tx.execute(sql`select id from payments where order_id=${orderId} and method='bonifico' and status='in_attesa' limit 1`)).rows;
+      if (pendingTransfer) throw new HttpError(409, "Prima verifica e conferma il bonifico dalla sezione Pagamenti.");
+    }
     const [o1] = await tx.update(orders).set({ status, ...(notes !== undefined ? { notes } : {}), ...(status === "annullato" ? { cancelledAt: new Date() } : {}), updatedAt: new Date() }).where(eq(orders.id, orderId)).returning();
     if (STOCK_STATES.includes(status)) await commitStock(tx, orderId, actorId, o1.channel === "negozio" ? "vendita_negozio" : "vendita");
     if (status === "completato" && o1.customerId) {

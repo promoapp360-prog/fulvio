@@ -4,6 +4,7 @@ import { Download, Plus, Search } from "lucide-react";
 import { PageTitle, Spinner, Empty, Modal, Field, MoneyInput, ErrorBox, Tabs, useToast } from "@/components/ui";
 import ResourceManager from "@/components/ResourceManager";
 import { WalkInCreator, MembershipClaims, CardExpiryRule } from "./LoyaltyMembership";
+import { CounterSale } from "./Shop";
 import { get, post } from "@/lib/api";
 import { usePublicSettings } from "@/lib/settings";
 import { useMe } from "@/lib/auth";
@@ -20,18 +21,23 @@ export function Payments() {
   const [to, setTo] = useState(todayISO());
   const [method, setMethod] = useState("");
   const [channel, setChannel] = useState("");
+  const [status, setStatus] = useState("");
+  const [category, setCategory] = useState("");
+  const [search, setSearch] = useState("");
+  const [selling, setSelling] = useState(false);
   const [tab, setTab] = useState("movimenti");
   const { data: out } = useQuery<any>({ queryKey: ["outstanding"], queryFn: () => get("/api/admin/outstanding"), enabled: tab === "dacassare" });
   const [adding, setAdding] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
-  const qs = `from=${from}&to=${to}${method ? `&method=${method}` : ""}${channel ? `&channel=${channel}` : ""}`;
+  const qs = `from=${from}&to=${to}${method ? `&method=${method}` : ""}${channel ? `&channel=${channel}` : ""}${status ? `&status=${status}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
   const { data, isLoading } = useQuery<any>({ queryKey: ["payments", qs], queryFn: () => get(`/api/admin/payments?${qs}`) });
   const { data: custom } = useQuery<any>({ queryKey: ["pay-methods"], queryFn: () => get("/api/admin/payment-methods") });
+  const { data: settings } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings") });
   const save = async () => {
     setErr(null);
     try {
-      await post("/api/admin/payments", { reason: adding.reason || null, kind: adding.kind, method: adding.method, methodLabel: adding.methodLabel || null, amountCents: adding.amountCents, note: adding.note || null, paidDate: adding.paidDate, appointmentId: adding.appointmentId ? Number(adding.appointmentId) : null, orderId: adding.orderId ? Number(adding.orderId) : null });
-      toast("Incasso registrato"); setAdding(null); qc.invalidateQueries({ queryKey: ["payments"] });
+      const payment = await post("/api/admin/payments", { reason: adding.reason || null, kind: adding.kind, method: adding.method, methodLabel: adding.methodLabel || null, amountCents: adding.amountCents, note: adding.note || null, paidDate: adding.paidDate, appointmentId: adding.appointmentId ? Number(adding.appointmentId) : null, orderId: adding.orderId ? Number(adding.orderId) : null, boardingId: adding.boardingId ? Number(adding.boardingId) : null });
+      toast(payment.status === "in_attesa" ? "Bonifico registrato: verifica manuale necessaria" : "Incasso registrato"); setAdding(null); qc.invalidateQueries();
     } catch (e) { setErr(e); }
   };
   const voidIt = async (id: number) => {
@@ -39,41 +45,60 @@ export function Payments() {
     if (!reason) return;
     try { await post(`/api/admin/payments/${id}/void`, { reason }); qc.invalidateQueries({ queryKey: ["payments"] }); } catch (e: any) { toast(e.message, "err"); }
   };
+  const review = async (id: number, action: "confirm" | "reject") => {
+    const note = prompt(action === "confirm" ? "Hai verificato l'accredito sul conto? Inserisci un riferimento o una nota di verifica:" : "Indica il motivo del rifiuto del bonifico:");
+    if (!note || note.trim().length < 3) return;
+    try {
+      await post(`/api/admin/payments/${id}/review-transfer`, { action, note });
+      toast(action === "confirm" ? "Bonifico confermato e contabilizzato" : "Bonifico rifiutato");
+      qc.invalidateQueries();
+    } catch (error: any) { toast(error.message, "err"); }
+  };
   return (
     <div>
       <PageTitle title="Pagamenti" subtitle="Contabilità gestionale: non sostituisce obblighi fiscali né fatturazione elettronica">
         <a className="btn-outline btn-sm" href={`/api/admin/payments?${qs}&format=xlsx`}><Download size={14} /> Excel</a>
         <a className="btn-outline btn-sm" href={`/api/admin/payments?${qs}&format=pdf`}><Download size={14} /> PDF</a>
+        <button className="btn-outline btn-sm" onClick={() => setSelling(true)}><Plus size={14} /> Vendita prodotti e servizi</button>
         <button className="btn-primary btn-sm" onClick={() => { setErr(null); setAdding({ kind: "totale", method: "contanti", amountCents: null, paidDate: todayISO(), note: "" }); }}><Plus size={14} /> Registra incasso</button>
       </PageTitle>
       <div className="mb-4 flex flex-wrap gap-2">
         <input type="date" className="input w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
         <input type="date" className="input w-40" value={to} onChange={(e) => setTo(e.target.value)} />
         <select className="input w-48" value={method} onChange={(e) => setMethod(e.target.value)}><option value="">Tutti i metodi</option>{Object.entries(PAYMENT_METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-        <select className="input w-44" value={channel} onChange={(e) => setChannel(e.target.value)}><option value="">Tutti gli incassi</option><option value="toelettatura">Toelettatura</option><option value="shop">Shop</option><option value="pensione">Pensione</option><option value="altro">Altro</option></select>
+        <select className="input w-44" value={channel} onChange={(e) => setChannel(e.target.value)}><option value="">Tutti gli incassi</option><option value="toelettatura">Toelettatura</option><option value="selfservice">Self-service</option><option value="shop">Vendite / Shop</option><option value="pensione">Pensione</option><option value="altro">Altro</option></select>
+        <select className="input w-44" aria-label="Stato pagamento" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Tutti gli stati</option><option value="pagato">Incassato</option><option value="in_attesa">In attesa</option><option value="annullato">Annullato</option></select>
+        <select className="input w-52" aria-label="Categoria economica" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">Tutte le categorie</option>{settings?.payments?.revenueCategories?.map((value: string) => <option key={value} value={value}>{value}</option>)}</select>
+        <input className="input min-w-40 flex-1" aria-label="Cerca pagamenti" placeholder="Cerca cliente, animale, voce, operatore…" value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>
       <Tabs value={tab} onChange={setTab} items={[{ value: "movimenti", label: "Movimenti" }, { value: "dacassare", label: "Da incassare" }]} />
+      {category && tab === "movimenti" && <p className="mb-3 text-xs text-slate-500">Le righe mostrano l’intero movimento; il riepilogo include solo la quota attribuita alla categoria selezionata.</p>}
       {tab === "dacassare" ? (!out ? <Spinner /> : (
         <div className="space-y-4">
           <div className="card"><p className="label">Totale ancora da incassare</p><p className="text-2xl font-extrabold text-brand-navy">{euro(out.totalCents)}</p></div>
           <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Riferimento</th><th>Cliente</th><th>Dettaglio</th><th>Importo</th><th>Pagato</th><th>Residuo</th></tr></thead>
             <tbody>{out.appointments.map((a: any) => <tr key={"a" + a.id}><td>App. #{a.id} · {fmtDateTime(a.start_at)}</td><td>{a.customer}</td><td>{a.dog} – {a.service} ({a.status})</td><td>{euro(a.price)}</td><td>{euro(a.paid)}</td><td className="font-bold">{euro(a.price - a.paid)}</td></tr>)}
-              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td></tr>)}</tbody></table></div>
+              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td></tr>)}
+              {(out.boarding || []).map((b: any) => <tr key={"b" + b.id}><td>Pensione #{b.id}</td><td>{b.customer}</td><td>{b.dog} · {b.status}</td><td>{euro(b.price)}</td><td>{euro(b.paid)}</td><td className="font-bold">{euro(b.price - b.paid)}</td></tr>)}</tbody></table></div>
         </div>
       )) : isLoading ? <Spinner /> : (
         <>
           <div className="mb-4 flex flex-wrap gap-3">
             <div className="card"><p className="label">Totale incassato</p><p className="text-2xl font-extrabold text-brand-navy">{euro(data.totalCents)}</p></div>
+            {data.pendingTransferCents > 0 && <div className="card"><p className="label">Bonifici da verificare</p><p className="text-xl font-bold text-amber-700">{euro(data.pendingTransferCents)}</p></div>}
             {Object.entries(data.byMethod).map(([k, v]: any) => <div key={k} className="card"><p className="label">{PAYMENT_METHODS[k]}</p><p className="text-xl font-bold">{euro(v)}</p></div>)}
           </div>
           {!data.rows.length ? <Empty>Nessun movimento nel periodo.</Empty> : (
             <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-              <table className="table-dp"><thead><tr><th>Data</th><th>Cliente</th><th>Causale / riferimento</th><th>Tipo</th><th>Metodo</th><th>Importo</th><th>Stato</th><th /></tr></thead>
+              <table className="table-dp"><thead><tr><th>Data</th><th>Cliente / animale</th><th>Categoria / servizi / prodotti</th><th>Operatore</th><th>Causale / riferimento</th><th>Tipo</th><th>Metodo</th><th>Importo</th><th>Stato</th><th /></tr></thead>
                 <tbody>{data.rows.map((p: any) => (
                   <tr key={p.id} className={p.status !== "pagato" ? "text-slate-400" : ""}>
-                    <td>{fmtDateTime(p.paidAt ?? p.createdAt)}</td><td>{p.customer || "—"}</td><td className="text-xs">{p.reason && <span className="block">{p.reason}</span>}{p.appointmentId ? `App. #${p.appointmentId}` : p.orderId ? `Ordine #${p.orderId}` : ""}</td>
+                    <td>{fmtDateTime(p.paidAt ?? p.createdAt)}</td><td>{p.customer || "—"}{p.dog && <span className="block text-xs">{p.dog}</span>}</td>
+                    <td className="text-xs"><b className="block">{p.categories?.join(" · ")}</b>{p.description}</td><td>{p.operator || "—"}</td>
+                    <td className="text-xs">{p.reason && <span className="block">{p.reason}</span>}{p.sourceType === "selfservice" ? "Self-service" : p.appointmentId ? `App. #${p.appointmentId}` : p.orderId ? `Ordine #${p.orderId}` : p.boardingId ? `Pensione #${p.boardingId}` : ""}{p.hasReceipt && <a className="mt-1 block font-bold text-brand-blue underline" href={`/api/admin/payments/${p.id}/receipt`}>Scarica contabile privata</a>}</td>
                     <td>{PAYMENT_KINDS[p.kind]}</td><td>{p.methodLabel || PAYMENT_METHODS[p.method]}</td><td className="font-bold">{p.kind === "rimborso" ? "−" : ""}{euro(p.amountCents)}</td><td>{p.status}</td>
-                    <td>{me?.role === "admin" && p.status === "pagato" && <button className="btn-ghost btn-sm text-red-600" onClick={() => voidIt(p.id)}>Annulla</button>}</td>
+                    <td>{me?.role === "admin" && p.sourceType !== "selfservice" && p.status === "pagato" && <button className="btn-ghost btn-sm text-red-600" onClick={() => voidIt(p.id)}>Annulla</button>}
+                      {me?.role === "admin" && p.status === "in_attesa" && p.method === "bonifico" && <div className="flex flex-wrap gap-2"><button className="btn-outline btn-sm" onClick={() => review(p.id, "confirm")}>Conferma bonifico</button><button className="btn-ghost btn-sm text-red-600" onClick={() => review(p.id, "reject")}>Rifiuta</button></div>}</td>
                   </tr>
                 ))}</tbody></table>
             </div>
@@ -91,14 +116,17 @@ export function Payments() {
               <Field label="Data"><input type="date" className="input" value={adding.paidDate} onChange={(e) => setAdding({ ...adding, paidDate: e.target.value })} /></Field>
               <Field label="N. appuntamento (facoltativo)"><input className="input" inputMode="numeric" value={adding.appointmentId || ""} onChange={(e) => setAdding({ ...adding, appointmentId: e.target.value })} /></Field>
               <Field label="N. ordine (facoltativo)"><input className="input" inputMode="numeric" value={adding.orderId || ""} onChange={(e) => setAdding({ ...adding, orderId: e.target.value })} /></Field>
+              <Field label="N. pensione (facoltativo)"><input className="input" inputMode="numeric" value={adding.boardingId || ""} onChange={(e) => setAdding({ ...adding, boardingId: e.target.value })} /></Field>
               <Field label="Causale" className="sm:col-span-2"><input className="input" value={adding.reason || ""} onChange={(e) => setAdding({ ...adding, reason: e.target.value })} placeholder="Es. saldo toelettatura, vendita al banco…" /></Field>
               <Field label="Note" className="sm:col-span-2"><input className="input" value={adding.note} onChange={(e) => setAdding({ ...adding, note: e.target.value })} /></Field>
             </div>
+            {adding.method === "bonifico" && adding.kind !== "rimborso" && <p className="text-sm text-amber-800">Il bonifico sarà registrato in attesa: solo la conferma manuale dell’accredito lo renderà un incasso.</p>}
             <ErrorBox error={err} />
             <button className="btn-primary" disabled={!adding.amountCents}>Registra</button>
           </form>
         )}
       </Modal>
+      {selling && <CounterSale onClose={() => setSelling(false)} />}
     </div>
   );
 }

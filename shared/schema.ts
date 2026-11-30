@@ -425,6 +425,8 @@ export const orders = pgTable("orders", {
   customerId: integer("customer_id").references(() => users.id),
   status: varchar("status", { length: 20 }).notNull().default("in_attesa"),
   channel: varchar("channel", { length: 10 }).notNull().default("online"),
+  adminSaleKey: uuid("admin_sale_key"),
+  adminSaleActorId: integer("admin_sale_actor_id").references(() => users.id),
   subtotalCents: integer("subtotal_cents").notNull().default(0),
   deliveryCents: integer("delivery_cents").notNull().default(0),
   deliveryZone: varchar("delivery_zone", { length: 80 }),
@@ -450,9 +452,13 @@ export const orderItems = pgTable("order_items", {
   orderId: integer("order_id").notNull().references(() => orders.id),
   productId: integer("product_id").references(() => products.id),
   variantId: integer("variant_id"),
+  serviceId: integer("service_id").references(() => services.id),
+  itemType: varchar("item_type", { length: 12 }).notNull().default("product"),
+  category: varchar("category", { length: 80 }),
   name: varchar("name", { length: 160 }).notNull(),
   qty: integer("qty").notNull(),
   unitPriceCents: integer("unit_price_cents").notNull(),
+  lineDiscountCents: integer("line_discount_cents").notNull().default(0),
 });
 
 export const payments = pgTable("payments", {
@@ -472,6 +478,11 @@ export const payments = pgTable("payments", {
   reason: varchar("reason", { length: 160 }),
   paidAt: ts("paid_at"),
   note: text("note"),
+  requestKey: uuid("request_key").unique(),
+  receiptStorageKey: varchar("receipt_storage_key", { length: 255 }),
+  receiptMime: varchar("receipt_mime", { length: 80 }),
+  receiptFileName: varchar("receipt_file_name", { length: 255 }),
+  receiptUploadedAt: ts("receipt_uploaded_at"),
   createdBy: integer("created_by").references(() => users.id),
   createdAt: ts("created_at").notNull().defaultNow(),
 });

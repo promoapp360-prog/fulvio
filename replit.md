@@ -28,3 +28,9 @@ Progetto PromoApp: sito pubblico + PWA + area clienti + gestionale completo per 
 - Integrare logo e illustrazioni senza fondi o cornici bianche incorporati. Per Poppy modificare solo lo sfondo/alfa e non ricostruire parti mancanti del cane.
 - Installazione PWA: su iPhone mostrare istruzioni reali, non falsi pulsanti; rispettare rinvio e installazione già confermata. Richiedere permessi push solo dopo consenso e click espliciti, mai al caricamento.
 - Non dichiarare operativi gli invii senza configurazione dedicata verificata. Web Push usa chiavi VAPID del progetto, non account di altri clienti; l'email rimane il canale principale previsto.
+
+## Contabilità interna
+
+- “Incassato” indica soltanto movimenti pagati, al netto dei rimborsi e incluso il registro self-service; acconti già compresi, bonifici in attesa esclusi. Non confondere una conferma di appuntamento o una contabile con denaro ricevuto.
+- Le coordinate Bonifico sono configurate dal titolare nell'admin. Le contabili sono private: mai servite da `/files/` né considerate conferma automatica.
+- Riutilizzare i conteggi condivisi; nessun registratore fiscale, fatturazione o gestione buste paga. Guida e collaudo: `docs/accounting.md` e `tests/accounting.integration.ts`.

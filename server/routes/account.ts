@@ -27,7 +27,8 @@ import { audit } from "../services/audit";
 import { h, HttpError, id, zOptStr, zOptDay, zDay, zTime } from "../util";
 import { romeToDate, todayRome, fmtRome } from "../time";
 import { pushConfiguration, validPushEndpoint } from "../services/push-config";
-import { storeDogPhoto, deleteStored, readStored } from "../services/storage";
+import { storeDogPhoto, storePrivateUpload, deleteStored, readStored } from "../services/storage";
+import { requestAppointmentTransfer, safePayment, sendTransferReceipt } from "../services/bank-transfers";
 import { privacyPolicyVersion } from "../services/privacy-policy";
 import { getOneSignalBrowserConfig, oneSignalCredentialsConfigured, disableOneSignalUser } from "../services/onesignal";
 
@@ -81,7 +82,7 @@ r.get("/export", h(async (req, res) => {
     db.select().from(boardingRequests).where(eq(boardingRequests.customerId, uid)),
   ]);
   res.setHeader("Content-Disposition", 'attachment; filename="miei-dati-dogs-planet.json"');
-  res.json({ profilo: publicUser(req.user!), cani: myDogs, appuntamenti: myApps, pagamenti: myPays, ordini: myOrders, pensione: myBoard });
+  res.json({ profilo: publicUser(req.user!), cani: myDogs, appuntamenti: myApps, pagamenti: myPays.map(safePayment), ordini: myOrders, pensione: myBoard });
 }));
 
 // ---------- cani ----------
@@ -280,7 +281,45 @@ r.post("/appointments/:id/pay", h(async (req, res) => {
 }));
 
 r.get("/payments", h(async (req, res) => {
-  res.json(await db.select().from(payments).where(eq(payments.customerId, req.user!.id)).orderBy(desc(payments.createdAt)).limit(200));
+  res.json((await db.select().from(payments).where(eq(payments.customerId, req.user!.id)).orderBy(desc(payments.createdAt)).limit(200)).map(safePayment));
+}));
+
+const transferLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 15, standardHeaders: true, legacyHeaders: false });
+const receiptUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5_000_000, files: 1 } });
+r.post("/appointments/:id/bank-transfer", transferLimiter, h(async (req, res) => {
+  const { requestKey } = z.object({ requestKey: z.string().uuid() }).parse(req.body);
+  res.status(201).json(await requestAppointmentTransfer(id(req.params.id), req.user!.id, requestKey));
+}));
+r.post("/payments/:id/receipt", transferLimiter, receiptUpload.single("file"), h(async (req, res) => {
+  const paymentId = id(req.params.id);
+  const [payment] = await db.select().from(payments).where(and(eq(payments.id, paymentId), eq(payments.customerId, req.user!.id)));
+  if (!payment) throw new HttpError(404, "Pagamento non trovato.");
+  if (payment.method !== "bonifico" || payment.status !== "in_attesa") throw new HttpError(409, "La contabile si può aggiungere solo a un bonifico in attesa.");
+  if (!req.file) throw new HttpError(400, "Scegli una contabile PDF o una foto.");
+  const stored = await storePrivateUpload(req.file.buffer, req.file.mimetype);
+  let previousKey: string | null = null;
+  try {
+    const updated = await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(payments).where(and(eq(payments.id, paymentId), eq(payments.customerId, req.user!.id))).for("update");
+      if (!current || current.status !== "in_attesa" || current.method !== "bonifico") throw new HttpError(409, "Il pagamento è già stato lavorato.");
+      previousKey = current.receiptStorageKey;
+      const [row] = await tx.update(payments).set({
+        receiptStorageKey: stored.key, receiptMime: stored.mime, receiptFileName: `contabile-${paymentId}`,
+        receiptUploadedAt: new Date(),
+      }).where(eq(payments.id, paymentId)).returning();
+      return row;
+    });
+    res.json(safePayment(updated));
+  } catch (error) {
+    await deleteStored(stored.key);
+    throw error;
+  }
+  if (previousKey) await deleteStored(previousKey);
+}));
+r.get("/payments/:id/receipt", h(async (req, res) => {
+  const [payment] = await db.select().from(payments).where(and(eq(payments.id, id(req.params.id)), eq(payments.customerId, req.user!.id)));
+  if (!payment) throw new HttpError(404, "Pagamento non trovato.");
+  await sendTransferReceipt(payment, res);
 }));
 
 // ---------- fidelity ----------
