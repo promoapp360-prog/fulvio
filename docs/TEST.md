@@ -16,6 +16,13 @@
 - Saldo ordine in due movimenti manuali: scarico solo a copertura completa,
   annullamento del bonifico sostituito, rimborso limitato al ricevuto e
   annullamento tracciato con residuo ricalcolato.
+- Bonifico parziale confermato da 20 € su vendita mista da 60 €: ordine ancora
+  in attesa, residuo 40 €, stock e punti invariati. Conferma dei successivi
+  40 €: ordine completato, uno scarico e un solo accumulo Fidelity. Ripetizione
+  rifiutata; successivo riequilibrio dopo rimborso non retrocede uno stato
+  spedito né ripete lo scarico/accumulo. Verificato tramite API e database.
+- Ranking prodotti filtrato sulla categoria economica salvata nella riga,
+  non sulla categoria merceologica del catalogo; prestazioni escluse.
 - Upload reale di PDF sintetico nello storage, download per proprietario/admin,
   rifiuto di accesso ad altro cliente/anonimo, URL pubblico inesistente,
   risposta allegato con `private, no-store`. File sintetico eliminato.

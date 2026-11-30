@@ -68,17 +68,25 @@ export async function reviewTransfer(paymentId: number, actorId: number, action:
         if (order.status === "annullato") throw new HttpError(409, "L'ordine è annullato.");
         const due = order.totalCents - await paidAmountFor("orderId", order.id, tx);
         if (payment.amountCents > due) throw new HttpError(409, "Il bonifico supera il residuo dell'ordine.");
-        await commitStock(tx, order.id, actorId, order.channel === "negozio" ? "vendita_negozio" : "vendita");
-        if (order.pointsUsed > 0 && order.customerId && order.channel === "negozio") {
-          const card = await ensureCard(order.customerId, tx);
-          await redeem(card.id, order.pointsUsed, `Sconto punti – vendita #${order.id}`, { orderId: order.id, valueCents: order.pointsDiscountCents, createdBy: actorId }, tx);
-        }
-        await tx.update(orders).set({ status: order.channel === "negozio" ? "completato" : "pagato", updatedAt: new Date() }).where(eq(orders.id, order.id));
-        if (order.customerId) {
-          const [eligible] = await tx.select({ cents: sql<number>`coalesce(sum(greatest(0, ${orderItems.qty} * ${orderItems.unitPriceCents} - ${orderItems.lineDiscountCents})),0)::int` })
-            .from(orderItems).innerJoin(products, eq(products.id, orderItems.productId))
-            .where(and(eq(orderItems.orderId, order.id), eq(products.earnsPoints, true)));
-          await awardForAmount(order.customerId, Math.min(Number(eligible?.cents || 0), order.totalCents), `Ordine shop #${order.id}`, { orderId: order.id, createdBy: actorId, target: "shop" }, tx);
+        // This payment is still pending here: only its addition to prior receipts
+        // may complete the order. Partial transfers must not fulfill the sale.
+        if (payment.amountCents >= due) {
+          if (!order.stockCommitted) {
+            await commitStock(tx, order.id, actorId, order.channel === "negozio" ? "vendita_negozio" : "vendita");
+            if (order.pointsUsed > 0 && order.customerId && order.channel === "negozio") {
+              const card = await ensureCard(order.customerId, tx);
+              await redeem(card.id, order.pointsUsed, `Sconto punti – vendita #${order.id}`, { orderId: order.id, valueCents: order.pointsDiscountCents, createdBy: actorId }, tx);
+            }
+            if (order.customerId) {
+              const [eligible] = await tx.select({ cents: sql<number>`coalesce(sum(greatest(0, ${orderItems.qty} * ${orderItems.unitPriceCents} - ${orderItems.lineDiscountCents})),0)::int` })
+                .from(orderItems).innerJoin(products, eq(products.id, orderItems.productId))
+                .where(and(eq(orderItems.orderId, order.id), eq(products.earnsPoints, true)));
+              await awardForAmount(order.customerId, Math.min(Number(eligible?.cents || 0), order.totalCents), `Ordine shop #${order.id}`, { orderId: order.id, createdBy: actorId, target: "shop" }, tx);
+            }
+          }
+          if (order.status === "in_attesa") await tx.update(orders).set({
+            status: order.channel === "negozio" ? "completato" : "pagato", updatedAt: new Date(),
+          }).where(eq(orders.id, order.id));
         }
       }
       if (payment.boardingId) {

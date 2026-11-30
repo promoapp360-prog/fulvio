@@ -62,7 +62,11 @@ da un valore scelto liberamente dal cliente.
   non legge automaticamente la casella e non considera un'email prova di incasso.
 - **Conferma bonifico** richiede verifica umana dell'accredito e una nota.
   Soltanto questa operazione registra il denaro come ricevuto; lo scarico delle
-  vendite in attesa è contestuale e avviene una volta sola.
+  vendite in attesa avviene una volta sola quando la somma degli incassi copre
+  l'intero ordine. Un bonifico parziale riduce il residuo senza completare la
+  vendita, scaricare prodotti o attribuire punti per l'intero ordine.
+- Il saldo non retrocede ordini già in lavorazione/spediti/completati e non
+  ripete gli effetti di completamento già eseguiti.
 - È possibile rifiutare il bonifico mantenendone lo storico. Un saldo registrato
   con un altro metodo chiude il bonifico dell'ordine ancora pendente.
 

@@ -8,7 +8,7 @@ import * as t from "../shared/schema";
 import { getFinancialSummary, paidAmountFor } from "../server/services/accounting";
 import { addDays, romeToDate, todayRome } from "../server/time";
 import { deleteStored } from "../server/services/storage";
-import { DEFAULT_SETTINGS } from "../server/services/settings";
+import { DEFAULT_SETTINGS, getSettings } from "../server/services/settings";
 
 if (process.env.NODE_ENV !== "development") throw new Error("Solo sviluppo");
 const run = crypto.randomUUID().slice(0, 8);
@@ -195,6 +195,55 @@ try {
   assert.equal((await call(`admin/payments/${balance.data.id}/void`, "POST", { reason: "Errore sintetico da annullare" })).status, 200);
   assert.equal(await paidAmountFor("orderId", partialOrder.data.id), 200);
   await baseline();
+  // Partial transfers must record cash only; fulfillment/points wait for full coverage.
+  await db.update(t.products).set({ earnsPoints: true }).where(eq(t.products.id, productId));
+  const transferOrder = await call("admin/orders/counter-sale", "POST", {
+    customerId: userIds[1], requestKey: crypto.randomUUID(), method: "bonifico",
+    lines: [{ itemType: "product", productId, qty: 1, unitPriceCents: 1000, category: "Shop" },
+      { itemType: "service", serviceId, qty: 1, unitPriceCents: 5000, category: "Toelettatura servita" }],
+  });
+  assert.equal(transferOrder.status, 201); orderIds.push(transferOrder.data.id);
+  const [fullTransfer] = await db.select().from(t.payments).where(eq(t.payments.orderId, transferOrder.data.id));
+  assert.equal((await call(`admin/payments/${fullTransfer.id}/review-transfer`, "POST", { action: "reject", note: "Sostituito da due rate di test" })).status, 200);
+  const firstTransfer = await call("admin/payments", "POST", { orderId: transferOrder.data.id, kind: "parziale", method: "bonifico", amountCents: 2000 });
+  assert.equal(firstTransfer.status, 201, JSON.stringify(firstTransfer.data));
+  assert.equal((await call(`admin/payments/${firstTransfer.data.id}/review-transfer`, "POST", { action: "confirm", note: "Acconto sintetico verificato" })).status, 200);
+  assert.equal(await paidAmountFor("orderId", transferOrder.data.id), 2000);
+  const [afterPartialTransfer] = await db.select().from(t.orders).where(eq(t.orders.id, transferOrder.data.id));
+  assert.equal(afterPartialTransfer.status, "in_attesa"); assert.equal(afterPartialTransfer.stockCommitted, false);
+  assert.equal((await db.select().from(t.products).where(eq(t.products.id, productId)))[0].stock, 6);
+  assert.equal((await db.select().from(t.loyaltyTransactions).where(eq(t.loyaltyTransactions.orderId, transferOrder.data.id))).length, 0);
+  const partialOutstanding = await call("admin/outstanding");
+  assert.ok(partialOutstanding.data.orders.some((row: any) => row.id === transferOrder.data.id && row.price - row.paid === 4000));
+  const finalTransfer = await call("admin/payments", "POST", { orderId: transferOrder.data.id, kind: "saldo", method: "bonifico", amountCents: 4000 });
+  assert.equal(finalTransfer.status, 201, JSON.stringify(finalTransfer.data));
+  const finalReview = `admin/payments/${finalTransfer.data.id}/review-transfer`;
+  assert.equal((await call(finalReview, "POST", { action: "confirm", note: "Saldo sintetico verificato" })).status, 200);
+  assert.equal((await call(finalReview, "POST", { action: "confirm", note: "Ripetizione da rifiutare" })).status, 409);
+  assert.equal(await paidAmountFor("orderId", transferOrder.data.id), 6000);
+  const [afterFullTransfer] = await db.select().from(t.orders).where(eq(t.orders.id, transferOrder.data.id));
+  assert.equal(afterFullTransfer.status, "completato"); assert.equal(afterFullTransfer.stockCommitted, true);
+  assert.equal((await db.select().from(t.products).where(eq(t.products.id, productId)))[0].stock, 5);
+  assert.equal((await db.select().from(t.stockMovements).where(eq(t.stockMovements.reference, `ordine #${transferOrder.data.id}`))).length, 1);
+  assert.ok(!(await call("admin/outstanding")).data.orders.some((row: any) => row.id === transferOrder.data.id));
+  const earned = await db.select().from(t.loyaltyTransactions).where(and(eq(t.loyaltyTransactions.orderId, transferOrder.data.id), eq(t.loyaltyTransactions.kind, "accumulo")));
+  const loyalty = (await getSettings()).loyalty;
+  assert.equal(earned.length, loyalty.enabled && loyalty.earnOnProducts && loyalty.pointsPerEuro > 0 ? 1 : 0);
+  // A later balancing transfer must not downgrade fulfillment or award twice.
+  await db.update(t.orders).set({ status: "spedito" }).where(eq(t.orders.id, transferOrder.data.id));
+  assert.equal((await call("admin/payments", "POST", { orderId: transferOrder.data.id, kind: "rimborso", method: "pos", amountCents: 1000 })).status, 201);
+  const topUp = await call("admin/payments", "POST", { orderId: transferOrder.data.id, kind: "saldo", method: "bonifico", amountCents: 1000 });
+  assert.equal(topUp.status, 201);
+  assert.equal((await call(`admin/payments/${topUp.data.id}/review-transfer`, "POST", { action: "confirm", note: "Riequilibrio sintetico verificato" })).status, 200);
+  assert.equal((await db.select().from(t.orders).where(eq(t.orders.id, transferOrder.data.id)))[0].status, "spedito");
+  assert.equal((await db.select().from(t.products).where(eq(t.products.id, productId)))[0].stock, 5);
+  assert.equal((await db.select().from(t.loyaltyTransactions).where(and(eq(t.loyaltyTransactions.orderId, transferOrder.data.id), eq(t.loyaltyTransactions.kind, "accumulo")))).length, earned.length);
+  const shopStats = await call(`admin/stats?${dateQuery}&category=Shop`);
+  const [fixtureProduct] = await db.select().from(t.products).where(eq(t.products.id, productId));
+  const [fixtureService] = await db.select().from(t.services).where(eq(t.services.id, serviceId));
+  assert.ok(shopStats.data.topProducts.some((row: any) => row.name === fixtureProduct.name), "Categoria economica usata nel ranking prodotti");
+  assert.ok(!(await call(`admin/stats?${dateQuery}`)).data.topProducts.some((row: any) => row.name === fixtureService.name), "Prestazioni escluse dal ranking prodotti");
+  await baseline();
   // Midnight/DST in Rome: the same instant is the next local calendar day.
   const [boundary] = await db.insert(t.payments).values({ customerId: userIds[1], kind: "totale", method: "contanti", amountCents: 123, status: "pagato", paidAt: new Date("2000-06-01T22:30:00Z") }).returning();
   assert.equal((await getFinancialSummary({ from: "2000-06-02", to: "2000-06-02", paymentIds: [boundary.id], selfserviceIds: [] })).totalReceivedCents, 123);
@@ -219,6 +268,11 @@ try {
   for (const key of new Set(receiptKeys)) await deleteStored(key);
   await db.transaction(async (tx) => {
     if (userIds.length) {
+      const cards = await tx.select({ id: t.loyaltyCards.id }).from(t.loyaltyCards).where(inArray(t.loyaltyCards.customerId, userIds));
+      if (cards.length) {
+        await tx.delete(t.loyaltyTransactions).where(inArray(t.loyaltyTransactions.cardId, cards.map(card => card.id)));
+        await tx.delete(t.loyaltyCards).where(inArray(t.loyaltyCards.id, cards.map(card => card.id)));
+      }
       await tx.delete(t.payments).where(inArray(t.payments.customerId, userIds));
       await tx.delete(t.auditLog).where(inArray(t.auditLog.actorId, userIds));
       await tx.delete(t.loginLog).where(inArray(t.loginLog.userId, userIds));

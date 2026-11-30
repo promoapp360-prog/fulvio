@@ -53,9 +53,10 @@ async function buildStats(q: z.infer<typeof filters>) {
         coalesce(-sum(points) filter (where kind = 'storno' and points < 0),0)::int as reversed
       from loyalty_transactions where created_at >= ${from} and created_at < ${to}`),
     rows(sql`select oi.name, sum(oi.qty)::int as qty, sum(greatest(0, oi.qty * oi.unit_price_cents - oi.line_discount_cents))::int as cents
-      from order_items oi join orders o on o.id = oi.order_id left join products pr on pr.id = oi.product_id
+      from order_items oi join orders o on o.id = oi.order_id
       where o.status not in ('annullato','in_attesa') and o.created_at >= ${from} and o.created_at < ${to}
-        ${q.category ? sql`and pr.category = ${q.category}` : sql``}
+        and oi.item_type = 'product' and oi.product_id is not null
+        ${q.category ? sql`and coalesce(oi.category, 'Shop') = ${q.category}` : sql``}
         ${q.channel === "shop_online" ? sql`and o.channel = 'online'` : q.channel === "shop_negozio" ? sql`and o.channel = 'negozio'` : sql``}
       group by oi.name order by qty desc limit 10`),
     rows(sql`select o.channel, count(*)::int as n, coalesce(sum(o.total_cents),0)::int as cents from orders o
