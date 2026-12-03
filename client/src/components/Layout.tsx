@@ -10,7 +10,6 @@ import InstallPrompt from "./InstallPrompt";
 
 const NAV = [
   { href: "/toelettatura", label: "Toelettatura" },
-  { href: "/servizi", label: "Servizi e listino" },
   { href: "/self-service", label: "Self-Service" },
   { href: "/pensione-casalinga", label: "Pensione Casalinga" },
   { href: "/fidelity-card", label: "Fidelity Card" },

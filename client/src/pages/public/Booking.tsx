@@ -10,6 +10,7 @@ import { usePublicSettings } from "@/lib/settings";
 import { addDaysISO, todayISO, fmtDay } from "@/lib/format";
 import { euro } from "@shared/constants";
 import { bookingServiceIds, customerDogSchema, isStripping } from "@shared/customer-booking";
+import type { SpecialRequestConfig } from "@shared/special-requests";
 import { useServices } from "./Pages";
 import BookingCalendar from "@/components/BookingCalendar";
 import PushPreferences from "@/components/PushPreferences";
@@ -18,9 +19,10 @@ type Draft = {
   dogId: number; serviceIds: number[]; date: string; time: string; shedding: string; knots: string;
   notes: string; alternativeAvailability: string; boarding: boolean; startDate: string; endDate: string; needs: string;
   requestKey: string; preferredOperatorId: number | null;
+  special: Record<string, { scale?: number | null; choices?: string[] }>;
 };
 const fresh = (): Draft => ({ dogId: 0, serviceIds: [], date: "", time: "", shedding: "", knots: "", notes: "",
-  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID(), preferredOperatorId: null });
+  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID(), preferredOperatorId: null, special: {} });
 const title = "Richiedi la prenotazione online";
 const successText = "Richiesta inviata! L'appuntamento è confermato solo dopo la risposta del salone.";
 
@@ -61,6 +63,12 @@ function RegisteredBooking({ me }: { me: any }) {
   const catalog = useMemo(() => (services || []).filter(service => service.active && service.bookable && service.visible && (!dog || !service.species || service.species === "entrambi" || service.species === dog.species))
     .sort((a, b) => Number(isStripping(a)) - Number(isStripping(b))), [services, dog]);
   const selected = catalog.filter(service => d.serviceIds.includes(service.id));
+  const specialList: SpecialRequestConfig[] = settings?.booking?.specialRequests || [];
+  const special = d.special || {};
+  const toggleSpecial = (key: string, on: boolean) => setD(old => { const next = { ...(old.special || {}) }; if (on) next[key] = {}; else delete next[key]; return { ...old, special: next }; });
+  const setSpecial = (key: string, value: { scale?: number | null; choices?: string[] }) => setD(old => ({ ...old, special: { ...(old.special || {}), [key]: value } }));
+  const specialComplete = specialList.every(item => !special[item.key] || (item.kind === "scala" ? !!special[item.key].scale : item.kind === "scelte" ? !!special[item.key].choices?.length : true));
+  const specialSummary = specialList.filter(item => special[item.key]).map(item => item.kind === "scala" ? `${item.label} (perdita pelo ${special[item.key].scale}/10)` : item.kind === "scelte" ? `${item.label}: ${special[item.key].choices?.join(", ")}` : item.label);
   const serviceKey = [...d.serviceIds].sort((a, b) => a - b).join(",");
   const availability = useQuery<{ slots: string[]; operatorsBySlot: Record<string, number[]>; operators: { id: number; name: string }[]; durationMin: number; estimatedPriceCents: number; serviceIds: number[] }>({
     queryKey: ["booking-availability", d.dogId, serviceKey, d.date, d.preferredOperatorId],
@@ -89,6 +97,7 @@ function RegisteredBooking({ me }: { me: any }) {
         dogId: d.dogId, serviceIds: d.serviceIds, date: d.date, time: d.time,
         preferredOperatorId: settings?.booking?.allowCustomerOperatorChoice ? d.preferredOperatorId : null,
         coatSheddingToday: d.shedding === "si", coatKnotsToday: d.knots === "si", notes: d.notes,
+        specialRequests: specialList.filter(item => d.special[item.key]).map(item => ({ key: item.key, scale: d.special[item.key].scale ?? null, choices: d.special[item.key].choices ?? [] })),
         alternativeAvailability: d.alternativeAvailability, requestKey: d.requestKey,
         ...(d.boarding ? { boarding: { startDate: d.startDate, endDate: d.endDate, needs: d.needs } } : {}),
       });
@@ -141,26 +150,40 @@ function RegisteredBooking({ me }: { me: any }) {
         <h2 className="text-xl font-bold">3. Come sta {dog?.name} oggi?</h2>
         <p className="text-sm text-slate-600">Queste informazioni riguardano questo appuntamento, non la scheda permanente.</p>
         <div className="grid gap-4 sm:grid-cols-2">{([["shedding", "È in muta?"], ["knots", "Ci sono nodi?"]] as const).map(([key, label]) => <Field key={key} label={label + " *"}><select required className="input min-h-12" value={d[key]} onChange={e => update(key, e.target.value)}><option value="">Seleziona…</option><option value="no">No</option><option value="si">Sì</option></select></Field>)}</div>
-        {(d.knots === "si" || d.shedding === "si") && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La durata è da verificare: il salone potrà adeguarla prima di confermare.</p>}
+        {!!specialList.length && <fieldset className="space-y-3 rounded-xl border p-4"><legend className="px-1 font-bold">Richieste particolari</legend>
+          <p className="text-sm text-slate-600">Seleziona solo se serve: ci aiuta a preparare postazione e tempi.</p>
+          {specialList.map(item => <div key={item.key} className="space-y-2">
+            <label className="flex min-h-12 cursor-pointer items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0 accent-brand-navy" checked={!!special[item.key]} onChange={e => toggleSpecial(item.key, e.target.checked)} />
+              <span><b>{item.label}</b>{item.description && <span className="block text-slate-600">{item.description}</span>}</span></label>
+            {special[item.key] && item.kind === "scala" && <Field label={item.question + " *"}><select required className="input min-h-12" value={special[item.key].scale ?? ""} onChange={e => setSpecial(item.key, { scale: Number(e.target.value) || null })}>
+              <option value="">Seleziona…</option>{Array.from({ length: 10 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}{n === 1 ? " – quasi niente" : n === 10 ? " – tantissimo" : ""}</option>)}</select></Field>}
+            {special[item.key] && item.kind === "scelte" && <fieldset className="ml-8"><legend className="mb-1 text-sm font-semibold">{item.question} *</legend><div className="flex flex-wrap gap-3">
+              {item.choices.map(choice => <label key={choice} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5 accent-brand-navy" checked={!!special[item.key].choices?.includes(choice)}
+                onChange={e => { const current = special[item.key].choices || []; setSpecial(item.key, { choices: e.target.checked ? [...current, choice] : current.filter(c => c !== choice) }); }} />{choice}</label>)}
+            </div></fieldset>}
+          </div>)}
+        </fieldset>}
+        {(d.knots === "si" || d.shedding === "si" || specialSummary.length > 0) && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La durata è da verificare: il salone potrà adeguarla prima di confermare.</p>}
         <Field label="Note per il salone"><textarea className="input min-h-24" maxLength={2000} value={d.notes} onChange={e => update("notes", e.target.value)} placeholder="Esigenze del giorno o un'eventuale preferenza per l'operatore…" /></Field>
         <Field label="Disponibilità alternative (facoltativo)"><textarea className="input" maxLength={500} value={d.alternativeAvailability} onChange={e => update("alternativeAvailability", e.target.value)} placeholder="Altri giorni o fasce orarie, se quello scelto non fosse più disponibile." /></Field>
         {d.boarding && <fieldset className="space-y-3 rounded-xl border p-4"><legend className="px-1 font-bold">Richiesta pensione casalinga</legend><p className="text-sm text-slate-600">Il soggiorno è una richiesta separata da approvare, non una disponibilità confermata.</p><div className="grid gap-3 sm:grid-cols-2"><Field label="Soggiorno dal *"><input required type="date" min={todayISO()} className="input min-h-12" value={d.startDate} onChange={e => update("startDate", e.target.value)} /></Field><Field label="Al *"><input required type="date" min={d.startDate || todayISO()} className="input min-h-12" value={d.endDate} onChange={e => update("endDate", e.target.value)} /></Field></div><Field label="Esigenze per il soggiorno"><textarea className="input" maxLength={2000} value={d.needs} onChange={e => update("needs", e.target.value)} /></Field></fieldset>}
-        <div className="flex gap-3"><button type="button" className="btn-outline min-h-12" onClick={() => setStep(2)}>Indietro</button><button className="btn-primary min-h-12 flex-1">Vai al riepilogo</button></div>
+        <div className="flex gap-3"><button type="button" className="btn-outline min-h-12" onClick={() => setStep(2)}>Indietro</button><button className="btn-primary min-h-12 flex-1" disabled={!specialComplete}>Vai al riepilogo</button></div>
       </form>}
       {step === 4 && <section className="card space-y-4"><h2 className="text-xl font-bold">4. Riepilogo della richiesta</h2>
         <dl className="grid min-w-0 gap-3 break-words text-sm"><div><dt className="text-slate-500">Cliente ed animale</dt><dd className="font-semibold">{me.firstName} {me.lastName} · {dog?.name}</dd></div>
           <div><dt className="text-slate-500">Servizi richiesti</dt><dd className="font-semibold">{selected.map(service => service.name).join(", ")}</dd></div>
           <div><dt className="text-slate-500">Quando</dt><dd className="font-semibold">{fmtDay(d.date)} alle {d.time}</dd></div>
            {d.preferredOperatorId && <div><dt className="text-slate-500">Preferenza operatore</dt><dd className="font-semibold">{availability.data?.operators.find(op => op.id === d.preferredOperatorId)?.name || "Indicata"}</dd></div>}
-          <div><dt className="text-slate-500">Durata indicativa</dt><dd>{availability.data?.durationMin} minuti{(d.knots === "si" || d.shedding === "si") && " · da verificare dal salone"}</dd></div>
+          <div><dt className="text-slate-500">Durata indicativa</dt><dd>{availability.data?.durationMin} minuti{(d.knots === "si" || d.shedding === "si" || specialSummary.length > 0) && " · da verificare dal salone"}</dd></div>
           <div><dt className="text-slate-500">Prezzo indicativo</dt><dd>{(availability.data?.estimatedPriceCents || 0) > 0 ? `${euro(availability.data!.estimatedPriceCents)} · soggetto alla conferma del salone` : "Preventivo da definire con il salone"}{d.boarding && " (pensione esclusa)"}</dd></div>
           <div><dt className="text-slate-500">Informazioni del giorno</dt><dd>Muta: {d.shedding === "si" ? "sì" : "no"} · Nodi: {d.knots === "si" ? "sì" : "no"}</dd></div>
+          {!!specialSummary.length && <div><dt className="text-slate-500">Richieste particolari</dt><dd>{specialSummary.join(" · ")}</dd></div>}
           {d.notes && <div><dt className="text-slate-500">Note</dt><dd className="whitespace-pre-wrap break-words">{d.notes}</dd></div>}
           {d.alternativeAvailability && <div><dt className="text-slate-500">Alternative</dt><dd className="whitespace-pre-wrap break-words">{d.alternativeAvailability}</dd></div>}
           {d.boarding && <div><dt className="text-slate-500">Richiesta pensione</dt><dd>Dal {fmtDay(d.startDate)} al {fmtDay(d.endDate)} · da approvare</dd></div>}
         </dl>
         <p className="rounded-xl bg-brand-sky p-4 text-sm font-semibold">Stai inviando una richiesta, non una prenotazione già confermata. Attendi la risposta del salone.</p>
-        <div className="flex gap-3"><button type="button" disabled={busy} className="btn-outline min-h-12" onClick={() => setStep(3)}>Indietro</button><button type="button" className="btn-primary min-h-12 flex-1" disabled={busy || !validServices || !d.time || !d.knots || !d.shedding} onClick={() => void send()}>{busy ? "Invio…" : "Invia richiesta"}</button></div>
+        <div className="flex gap-3"><button type="button" disabled={busy} className="btn-outline min-h-12" onClick={() => setStep(3)}>Indietro</button><button type="button" className="btn-primary min-h-12 flex-1" disabled={busy || !validServices || !d.time || !d.knots || !d.shedding || !specialComplete} onClick={() => void send()}>{busy ? "Invio…" : "Invia richiesta"}</button></div>
       </section>}
     </div></div>
   </>;

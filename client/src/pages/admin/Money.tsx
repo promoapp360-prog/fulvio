@@ -4,7 +4,7 @@ import { Download, Plus, Search } from "lucide-react";
 import { PageTitle, Spinner, Empty, Modal, Field, MoneyInput, ErrorBox, Tabs, useToast } from "@/components/ui";
 import ResourceManager from "@/components/ResourceManager";
 import { WalkInCreator, MembershipClaims, CardExpiryRule } from "./LoyaltyMembership";
-import { CounterSale } from "./Shop";
+import { CounterSale, BoardingFinishDialog } from "./Shop";
 import { get, post } from "@/lib/api";
 import { usePublicSettings } from "@/lib/settings";
 import { useMe } from "@/lib/auth";
@@ -28,8 +28,11 @@ export function Payments() {
   const pageSize = 50;
   const [selling, setSelling] = useState(false);
   const [tab, setTab] = useState("movimenti");
-  const { data: out } = useQuery<any>({ queryKey: ["outstanding"], queryFn: () => get("/api/admin/outstanding"), enabled: tab === "dacassare" });
   const [adding, setAdding] = useState<any>(null);
+  const [finishing, setFinishing] = useState<any>(null);
+  const [linking, setLinking] = useState<any>(null);
+  const { data: out } = useQuery<any>({ queryKey: ["outstanding"], queryFn: () => get("/api/admin/outstanding"), enabled: tab === "dacassare" || !!adding || !!linking });
+  const refOptions = outstandingOptions(out);
   const [err, setErr] = useState<unknown>(null);
   const qs = `from=${from}&to=${to}${method ? `&method=${method}` : ""}${channel ? `&channel=${channel}` : ""}${status ? `&status=${status}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
   useEffect(() => setPage(1), [qs]);
@@ -39,8 +42,23 @@ export function Payments() {
   const save = async () => {
     setErr(null);
     try {
-      const payment = await post("/api/admin/payments", { reason: adding.reason || null, kind: adding.kind, method: adding.method, methodLabel: adding.methodLabel || null, amountCents: adding.amountCents, note: adding.note || null, paidDate: adding.paidDate, appointmentId: adding.appointmentId ? Number(adding.appointmentId) : null, orderId: adding.orderId ? Number(adding.orderId) : null, boardingId: adding.boardingId ? Number(adding.boardingId) : null });
-      toast(payment.status === "in_attesa" ? "Bonifico registrato: verifica manuale necessaria" : "Incasso registrato"); setAdding(null); qc.invalidateQueries();
+      const payment = await post("/api/admin/payments", { reason: adding.reason || null, kind: adding.kind, method: adding.method, methodLabel: adding.methodLabel || null, amountCents: adding.amountCents, note: adding.note || null, paidDate: adding.paidDate, ...refToIds(adding.ref) });
+      toast(payment.status === "in_attesa" ? "Bonifico registrato: verifica manuale necessaria" : payment.appointmentCompleted ? "Incasso registrato: appuntamento saldato e completato" : "Incasso registrato"); setAdding(null); qc.invalidateQueries();
+    } catch (e) { setErr(e); }
+  };
+  const collect = (type: "a" | "o" | "b", row: any) => {
+    setErr(null);
+    if (type === "b" && ["confermata", "in_corso"].includes(row.status)) {
+      setFinishing({ id: row.id, dogName: row.dog, priceCents: Number(row.price), paidCents: Number(row.paid) });
+      return;
+    }
+    setAdding({ kind: Number(row.paid) > 0 ? "saldo" : "totale", method: "contanti", amountCents: Number(row.price) - Number(row.paid), paidDate: todayISO(), note: "", ref: `${type}:${row.id}` });
+  };
+  const link = async () => {
+    setErr(null);
+    try {
+      const result = await post(`/api/admin/payments/${linking.payment.id}/link`, refToIds(linking.ref));
+      toast(result.appointmentCompleted ? "Incasso collegato: appuntamento saldato e completato" : "Incasso collegato"); setLinking(null); qc.invalidateQueries();
     } catch (e) { setErr(e); }
   };
   const voidIt = async (id: number) => {
@@ -79,10 +97,11 @@ export function Payments() {
       {tab === "dacassare" ? (!out ? <Spinner /> : (
         <div className="space-y-4">
           <div className="card"><p className="label">Totale ancora da incassare</p><p className="text-2xl font-extrabold text-brand-navy">{euro(out.totalCents)}</p></div>
-          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Riferimento</th><th>Cliente</th><th>Dettaglio</th><th>Importo</th><th>Pagato</th><th>Residuo</th></tr></thead>
-            <tbody>{out.appointments.map((a: any) => <tr key={"a" + a.id}><td>App. #{a.id} · {fmtDateTime(a.start_at)}</td><td>{a.customer}</td><td>{a.dog} – {a.service} ({a.status})</td><td>{euro(a.price)}</td><td>{euro(a.paid)}</td><td className="font-bold">{euro(a.price - a.paid)}</td></tr>)}
-              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td></tr>)}
-              {(out.boarding || []).map((b: any) => <tr key={"b" + b.id}><td>Pensione #{b.id}</td><td>{b.customer}</td><td>{b.dog} · {b.status}</td><td>{euro(b.price)}</td><td>{euro(b.paid)}</td><td className="font-bold">{euro(b.price - b.paid)}</td></tr>)}</tbody></table></div>
+          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Riferimento</th><th>Cliente</th><th>Dettaglio</th><th>Importo</th><th>Pagato</th><th>Residuo</th><th /></tr></thead>
+            <tbody>{out.appointments.map((a: any) => <tr key={"a" + a.id}><td>App. #{a.id} · {fmtDateTime(a.start_at)}</td><td>{a.customer}</td><td>{a.dog} – {a.service} ({a.status})</td><td>{euro(a.price)}</td><td>{euro(a.paid)}</td><td className="font-bold">{euro(a.price - a.paid)}</td><td><button className="btn-primary btn-sm min-h-11" onClick={() => collect("a", a)}>Incassa</button></td></tr>)}
+              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td><td><button className="btn-primary btn-sm min-h-11" onClick={() => collect("o", o)}>Incassa</button></td></tr>)}
+              {(out.boarding || []).map((b: any) => <tr key={"b" + b.id}><td>Pensione #{b.id} · {fmtDay(b.start_date)} → {fmtDay(b.end_date)}</td><td>{b.customer}</td><td>{b.dog} · {b.status}</td><td>{euro(b.price)}</td><td>{euro(b.paid)}</td><td className="font-bold">{euro(b.price - b.paid)}</td><td><button className="btn-primary btn-sm min-h-11" onClick={() => collect("b", b)}>{["confermata", "in_corso"].includes(b.status) ? "Incassa e chiudi" : "Incassa"}</button></td></tr>)}
+              {!out.appointments.length && !out.orders.length && !(out.boarding || []).length && <tr><td colSpan={7} className="text-center text-slate-500">Nessun importo da incassare.</td></tr>}</tbody></table></div>
         </div>
       )) : isLoading ? <Spinner /> : (
         <>
@@ -100,7 +119,8 @@ export function Payments() {
                     <td className="text-xs"><b className="block">{p.categories?.join(" · ")}</b>{p.description}</td><td>{p.operator || "—"}</td>
                     <td className="text-xs">{p.reason && <span className="block">{p.reason}</span>}{p.sourceType === "selfservice" ? "Self-service" : p.appointmentId ? `App. #${p.appointmentId}` : p.orderId ? `Ordine #${p.orderId}` : p.boardingId ? `Pensione #${p.boardingId}` : ""}{p.hasReceipt && <a className="mt-1 block font-bold text-brand-blue underline" href={`/api/admin/payments/${p.id}/receipt`}>Scarica contabile privata</a>}</td>
                     <td>{PAYMENT_KINDS[p.kind]}</td><td>{p.methodLabel || PAYMENT_METHODS[p.method]}</td><td className="font-bold">{p.kind === "rimborso" ? "−" : ""}{euro(p.amountCents)}</td><td>{p.status}</td>
-                    <td>{me?.role === "admin" && p.sourceType !== "selfservice" && p.status === "pagato" && <button className="btn-ghost btn-sm text-red-600" onClick={() => voidIt(p.id)}>Annulla</button>}
+                    <td>{p.sourceType !== "selfservice" && p.status === "pagato" && p.kind !== "rimborso" && !p.appointmentId && !p.orderId && !p.boardingId && <button className="btn-outline btn-sm mb-1" onClick={() => { setErr(null); setLinking({ payment: p, ref: "" }); }}>Collega</button>}
+                      {me?.role === "admin" && p.sourceType !== "selfservice" && p.status === "pagato" && <button className="btn-ghost btn-sm text-red-600" onClick={() => voidIt(p.id)}>Annulla</button>}
                       {me?.role === "admin" && p.status === "in_attesa" && p.method === "bonifico" && <div className="flex flex-wrap gap-2"><button className="btn-outline btn-sm" onClick={() => review(p.id, "confirm")}>Conferma bonifico</button><button className="btn-ghost btn-sm text-red-600" onClick={() => review(p.id, "reject")}>Rifiuta</button></div>}</td>
                   </tr>
                 ))}</tbody></table>
@@ -125,9 +145,17 @@ export function Payments() {
               {adding.method === "altro" && <Field label="Specifica metodo"><input className="input" list="custom-methods" value={adding.methodLabel || ""} onChange={(e) => setAdding({ ...adding, methodLabel: e.target.value })} /><datalist id="custom-methods">{custom?.custom?.map((m: string) => <option key={m} value={m} />)}</datalist></Field>}
               <Field label="Importo"><MoneyInput value={adding.amountCents} onChange={(v) => setAdding({ ...adding, amountCents: v })} /></Field>
               <Field label="Data"><input type="date" className="input" value={adding.paidDate} onChange={(e) => setAdding({ ...adding, paidDate: e.target.value })} /></Field>
-              <Field label="N. appuntamento (facoltativo)"><input className="input" inputMode="numeric" value={adding.appointmentId || ""} onChange={(e) => setAdding({ ...adding, appointmentId: e.target.value })} /></Field>
-              <Field label="N. ordine (facoltativo)"><input className="input" inputMode="numeric" value={adding.orderId || ""} onChange={(e) => setAdding({ ...adding, orderId: e.target.value })} /></Field>
-              <Field label="N. pensione (facoltativo)"><input className="input" inputMode="numeric" value={adding.boardingId || ""} onChange={(e) => setAdding({ ...adding, boardingId: e.target.value })} /></Field>
+              <Field label="Riferito a" className="sm:col-span-2">
+                <select className="input" value={adding.ref || ""} onChange={(e) => {
+                  const option = refOptions.find((o) => o.value === e.target.value);
+                  setAdding({ ...adding, ref: e.target.value, ...(option ? { amountCents: option.residualCents, kind: option.paidCents > 0 ? "saldo" : "totale" } : {}) });
+                }}>
+                  <option value="">Nessun sospeso (vendita al banco, altro)</option>
+                  {adding.ref && !refOptions.some((o) => o.value === adding.ref) && <option value={adding.ref}>{refLabel(adding.ref)}</option>}
+                  {refOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </Field>
+              {!adding.ref && adding.kind !== "rimborso" && <p className="text-sm text-amber-800 sm:col-span-2">Senza riferimento l’incasso non chiude nessun appuntamento, soggiorno o ordine da incassare.</p>}
               <Field label="Causale" className="sm:col-span-2"><input className="input" value={adding.reason || ""} onChange={(e) => setAdding({ ...adding, reason: e.target.value })} placeholder="Es. saldo toelettatura, vendita al banco…" /></Field>
               <Field label="Note" className="sm:col-span-2"><input className="input" value={adding.note} onChange={(e) => setAdding({ ...adding, note: e.target.value })} /></Field>
             </div>
@@ -137,9 +165,49 @@ export function Payments() {
           </form>
         )}
       </Modal>
+      <Modal open={!!linking} onClose={() => setLinking(null)} title="Collega incasso a un sospeso">
+        {linking && (
+          <form onSubmit={(e) => { e.preventDefault(); link(); }} className="space-y-3">
+            <p className="text-sm text-slate-600">Incasso del {fmtDateTime(linking.payment.paidAt ?? linking.payment.createdAt)} · {euro(linking.payment.amountCents)}{linking.payment.customer ? ` · ${linking.payment.customer}` : ""}</p>
+            <Field label="Appuntamento o soggiorno da collegare">
+              <select className="input" value={linking.ref} onChange={(e) => setLinking({ ...linking, ref: e.target.value })}>
+                <option value="">Scegli…</option>
+                {refOptions.filter((o) => !o.value.startsWith("o:")).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </Field>
+            <ErrorBox error={err} />
+            <button className="btn-primary min-h-11" disabled={!linking.ref}>Collega</button>
+          </form>
+        )}
+      </Modal>
+      {finishing && <BoardingFinishDialog boarding={finishing} onClose={() => setFinishing(null)} onDone={() => { setFinishing(null); toast("Soggiorno incassato e chiuso"); qc.invalidateQueries(); }} />}
       {selling && <CounterSale onClose={() => setSelling(false)} />}
     </div>
   );
+}
+
+type RefOption = { value: string; label: string; residualCents: number; paidCents: number };
+
+/** Elenco dei sospesi selezionabili come riferimento di un incasso. */
+function outstandingOptions(out: any): RefOption[] {
+  if (!out) return [];
+  const residual = (row: any) => Number(row.price) - Number(row.paid);
+  return [
+    ...out.appointments.map((a: any) => ({ value: `a:${a.id}`, label: `App. #${a.id} · ${fmtDateTime(a.start_at)} · ${a.customer} · ${a.dog} – ${a.service} · da incassare ${euro(residual(a))}`, residualCents: residual(a), paidCents: Number(a.paid) })),
+    ...(out.boarding || []).map((b: any) => ({ value: `b:${b.id}`, label: `Pensione #${b.id} · ${fmtDay(b.start_date)} → ${fmtDay(b.end_date)} · ${b.customer} · ${b.dog} · da incassare ${euro(residual(b))}`, residualCents: residual(b), paidCents: Number(b.paid) })),
+    ...out.orders.map((o: any) => ({ value: `o:${o.id}`, label: `Ordine #${o.id} · ${o.customer} · da incassare ${euro(residual(o))}`, residualCents: residual(o), paidCents: Number(o.paid) })),
+  ];
+}
+
+function refToIds(ref?: string) {
+  const [type, raw] = (ref || "").split(":");
+  const value = raw ? Number(raw) : null;
+  return { appointmentId: type === "a" ? value : null, orderId: type === "o" ? value : null, boardingId: type === "b" ? value : null };
+}
+
+function refLabel(ref: string) {
+  const [type, raw] = ref.split(":");
+  return `${type === "a" ? "Appuntamento" : type === "b" ? "Pensione" : "Ordine"} #${raw}`;
 }
 
 export function SelfService() {

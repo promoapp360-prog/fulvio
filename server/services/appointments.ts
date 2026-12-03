@@ -1,3 +1,4 @@
+import { normalizeSpecialRequests, formatSpecialRequest, type SpecialRequestRecord } from "../../shared/special-requests";
 import { and, eq, sql, desc } from "drizzle-orm";
 import { db } from "../db";
 import { appointments, appointmentEvents, appointmentPhotos, appointmentWorkSteps, resources, dogPhotos, dogs, operators, services, users, payments, customerConsents, boardingRequests, boardingEvents, type Appointment, type AppointmentStatus, type Dog } from "../../shared/schema";
@@ -148,6 +149,9 @@ export async function createRequest(customerId: number, input: z.infer<typeof ap
   if (start.getTime() < Date.now() + s.booking.minNoticeHours * 3600_000) throw new HttpError(409, "L’orario è troppo vicino: scegli un altro orario.");
   if (input.date > addDays(todayRome(), s.booking.maxDaysAhead)) throw new HttpError(400, "Data oltre il periodo prenotabile");
   if (input.boarding && !s.site.boardingEnabled) throw new HttpError(400, "Le richieste pensione non sono attive.");
+  let specialRequests: SpecialRequestRecord[];
+  try { specialRequests = normalizeSpecialRequests(s.booking.specialRequests || [], input.specialRequests); }
+  catch (error: any) { throw new HttpError(400, error?.message || "Controlla le richieste particolari."); }
   const app = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`booking-dog:${dog.id}:${input.date}`}))`);
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`booking:${customerId}:${input.requestKey}`}))`);
@@ -169,7 +173,8 @@ export async function createRequest(customerId: number, input: z.infer<typeof ap
       customerId, dogId: dog.id, serviceId: qt.serviceIds[0], requestedServiceIds: qt.serviceIds, operatorId: null,
       reservedOperatorId: input.preferredOperatorId ?? null, startAt: start, endAt, durationMin: qt.durationMin,
       coatKnotsToday: input.coatKnotsToday, coatSheddingToday: input.coatSheddingToday,
-      durationNeedsReview: input.coatKnotsToday || input.coatSheddingToday,
+      durationNeedsReview: input.coatKnotsToday || input.coatSheddingToday || specialRequests.length > 0,
+      specialRequests,
       status: "richiesta", customerNotes: input.notes || null, alternativeAvailability: input.alternativeAvailability || null,
       estimatedPriceCents: qt.estimatedPriceCents, privacyAcknowledgedAt: receipt?.createdAt ?? cust.consentDate, privacyVersion: receipt?.policyVersion ?? null,
       servicePriceSnapshot: qt.servicePriceSnapshot,
@@ -182,7 +187,7 @@ export async function createRequest(customerId: number, input: z.infer<typeof ap
       priceCents: phase.priceCents ?? null, serviceNameSnapshot: phase.serviceName,
     })));
     await logEvent(tx, a.id, customerId, "richiesta_creata", null, "richiesta", { serviceIds: qt.serviceIds,
-      coatKnotsToday: input.coatKnotsToday, coatSheddingToday: input.coatSheddingToday,
+      coatKnotsToday: input.coatKnotsToday, coatSheddingToday: input.coatSheddingToday, specialRequests,
       durationNeedsReview: a.durationNeedsReview, privacySource: "registrazione", preferredOperatorId: input.preferredOperatorId ?? null,
       autoAssignedOperatorIds: [...new Set(plan.map((phase) => phase.operatorId))] });
     if (photo) await tx.insert(appointmentPhotos).values({ appointmentId: a.id, storageKey: photo.storageKey });
@@ -204,7 +209,7 @@ export async function createRequest(customerId: number, input: z.infer<typeof ap
       });
     await notifyStaff("richieste", {
       title: "Nuova richiesta di prenotazione",
-      body: `${dog.name} – ${qt.services.map((x) => x.name).join(", ")} il ${fmtRome(app.startAt)}.${input.preferredOperatorId ? " Preferenza operatore indicata, da confermare." : " Operatori assegnati automaticamente in base a competenze e disponibilità, in attesa della tua conferma."}${app.durationNeedsReview ? " Durata da verificare: muta e/o nodi." : ""}${input.boarding ? ` Anche pensione dal ${input.boarding.startDate} al ${input.boarding.endDate}.` : ""}`,
+      body: `${dog.name} – ${qt.services.map((x) => x.name).join(", ")} il ${fmtRome(app.startAt)}.${specialRequests.length ? ` Richieste particolari: ${specialRequests.map(formatSpecialRequest).join("; ")}.` : ""}${input.preferredOperatorId ? " Preferenza operatore indicata, da confermare." : " Operatori assegnati automaticamente in base a competenze e disponibilità, in attesa della tua conferma."}${app.durationNeedsReview ? " Durata da verificare: muta e/o nodi." : ""}${input.boarding ? ` Anche pensione dal ${input.boarding.startDate} al ${input.boarding.endDate}.` : ""}`,
       url: `/admin/richieste?id=${app.id}`, emailTo: s.business.email, dedupeKey: `booking-staff:${app.id}`,
     });
   } catch {

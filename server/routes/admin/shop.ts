@@ -468,8 +468,11 @@ r.post("/boarding/:id/finish", requirePerm("pensione", "pagamenti"), h(async (re
       if (prior?.data?.requestKey === d.requestKey) return { boarding: b, duplicate: true };
       throw new HttpError(409, "Il soggiorno è già stato chiuso.");
     }
-    if (b.status !== "in_corso") throw new HttpError(400, "Puoi chiudere solo un soggiorno in corso.");
-    if (b.actualCheckInAt && checkoutAt < b.actualCheckInAt) throw new HttpError(400, "L’uscita non può precedere l’ingresso effettivo.");
+    // Il soggiorno confermato si può chiudere anche se nessuno ha premuto "Soggiorno iniziato":
+    // in negozio il cane esce solo dopo il pagamento, l'ingresso diventa quello pianificato.
+    if (!["confermata", "in_corso"].includes(b.status)) throw new HttpError(400, "Puoi chiudere solo un soggiorno confermato o in corso.");
+    const checkInAt = b.actualCheckInAt ?? b.plannedCheckInAt ?? romeToDate(b.startDate, "09:00");
+    if (checkoutAt < checkInAt) throw new HttpError(400, "L’uscita non può precedere l’ingresso.");
     const [paid] = await tx.select({ total: sql<number>`coalesce(sum(case when ${payments.kind}='rimborso' then -${payments.amountCents} else ${payments.amountCents} end), 0)::int` })
       .from(payments).where(and(eq(payments.boardingId, bid), eq(payments.status, "pagato")));
     let settlement: ReturnType<typeof boardingSettlement>;
@@ -478,7 +481,7 @@ r.post("/boarding/:id/finish", requirePerm("pensione", "pagamenti"), h(async (re
     const { extrasCents, totalCents } = settlement;
     if (d.amountCents > 0 && !d.method) throw new HttpError(400, "Seleziona il metodo di pagamento.");
     const [updated] = await tx.update(boardingRequests).set({
-      status: "completata", priceCents: totalCents, actualCheckOutAt: checkoutAt, updatedAt: new Date(),
+      status: "completata", priceCents: totalCents, actualCheckInAt: checkInAt, actualCheckOutAt: checkoutAt, updatedAt: new Date(),
     }).where(eq(boardingRequests.id, bid)).returning();
     if (d.amountCents > 0) await tx.insert(payments).values({
       boardingId: bid, customerId: b.customerId, kind: paid?.total ? "saldo" : "totale",

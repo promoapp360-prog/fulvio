@@ -1,3 +1,4 @@
+import { formatSpecialRequest } from "@shared/special-requests";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -114,6 +115,10 @@ export default function AppointmentDetail({ id, onClose }: { id: number | null; 
               <p className="text-sm text-slate-600">Operatore: <b>{a.operatorName || [...new Set((a.workSteps || []).map((step: any) => step.operatorName).filter(Boolean))].join(" → ") || "Da assegnare alla conferma"}</b></p>
               {(a.coatKnotsToday || a.coatSheddingToday) && <div className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
                 <b>{a.durationNeedsReview ? "Durata da verificare" : "Informazioni del giorno"}</b>: {a.coatKnotsToday ? "nodi presenti" : "senza nodi"}; {a.coatSheddingToday ? "in muta" : "non in muta"}. La durata può essere aggiornata prima della conferma.
+              </div>}
+              {!!a.specialRequests?.length && <div className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                <b>Richieste particolari del cliente</b>
+                <ul className="mt-1 list-disc pl-5">{a.specialRequests.map((item: any) => <li key={item.key}>{formatSpecialRequest(item)}</li>)}</ul>
               </div>}
               <p className="text-sm text-slate-600">Cliente: <Link href={`/admin/clienti/${a.customerId}`} className="font-bold text-brand-blue underline">{a.customerName}</Link>
                 {a.customerPhone && <a href={`tel:${a.customerPhone}`} className="ml-2 inline-flex items-center gap-1 text-brand-blue"><Phone size={12} />{a.customerPhone}</a>}</p>

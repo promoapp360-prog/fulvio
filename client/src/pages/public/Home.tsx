@@ -45,7 +45,7 @@ export default function Home() {
           </figure>
           <div className="home-hero-actions">
             <BookingButton size="lg" className="home-booking" />
-            <Link href="/servizi" className="home-text-link">Esplora i servizi <ArrowUpRight size={17} aria-hidden="true" /></Link>
+            <Link href="/toelettatura#listino" className="home-text-link">Esplora servizi e listino <ArrowUpRight size={17} aria-hidden="true" /></Link>
             <ul className="home-hero-trust" aria-label="Le nostre attenzioni">
               <li><ShieldCheck size={17} aria-hidden="true" /> Operatori professionisti</li>
               <li><Heart size={17} aria-hidden="true" /> Cura su misura</li>

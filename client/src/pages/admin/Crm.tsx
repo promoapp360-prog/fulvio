@@ -299,7 +299,7 @@ export function DogsPage() {
         </div>
         {lt ? <Spinner /> : !tr?.length ? <Empty>Nessun trattamento trovato.</Empty> : (
           <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Data</th><th>Cane</th><th>Cliente</th><th>Servizio</th><th>Operatore</th><th>Durata</th><th>Prezzo</th><th>Pagamento</th><th>Note</th></tr></thead>
-            <tbody>{tr.map((t) => <tr key={t.id}><td className="whitespace-nowrap">{fmtDateTime(t.startAt)}</td><td>{t.dogName}</td><td>{t.customerName}</td><td>{t.serviceName}</td><td>{t.operatorName || "—"}</td><td>{t.durationMin}′</td>
+            <tbody>{tr.map((t) => <tr key={t.id}><td className="whitespace-nowrap">{fmtDateTime(t.startAt)}</td><td>{t.dogName}</td><td>{t.customerName}</td><td>{t.serviceName}</td><td>{t.operatorName || "—"}</td><td>{t.durationMin != null ? `${t.durationMin}′` : "—"}</td>
               <td>{euro(t.finalPriceCents ?? t.estimatedPriceCents)}</td><td>{euro(t.paidCents)}{t.payMethods && <span className="block text-xs text-slate-500">{t.payMethods}</span>}</td><td className="max-w-xs text-xs">{t.treatmentNotes || ""}</td></tr>)}</tbody></table></div>
         )}
       </>}

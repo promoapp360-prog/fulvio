@@ -257,7 +257,8 @@ export function Boarding() {
       {isLoading ? <Spinner /> : !data?.length ? <Empty>Nessuna richiesta.</Empty> : (
         <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Periodo</th><th>Ingresso / uscita</th><th>Cane</th><th>Cliente</th><th>Prezzo</th><th>Stato</th><th /></tr></thead>
           <tbody>{data.map((b) => <tr key={b.id}><td className="font-bold">{fmtDay(b.startDate)} → {fmtDay(b.endDate)}</td><td className="text-xs">Pianificati: {b.plannedCheckInAt ? fmtDateTime(b.plannedCheckInAt) : "—"}<br />{b.plannedCheckOutAt ? fmtDateTime(b.plannedCheckOutAt) : "—"}<br />Effettivi: {b.actualCheckInAt ? fmtDateTime(b.actualCheckInAt) : "—"} → {b.actualCheckOutAt ? fmtDateTime(b.actualCheckOutAt) : "—"}</td><td>{b.dogName} ({SIZE_LABELS[b.dogSize]})</td><td>{b.customer}<br /><span className="text-xs">{b.phone}</span></td><td>{euro(b.priceCents)}</td><td>{BOARDING_STATUS[b.status]}</td>
-            <td><button className="btn-outline btn-sm" onClick={() => { setErr(null); setEdit({ ...b, message: "", plannedCheckInDate: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).day : "", plannedCheckInTime: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).time : "", plannedCheckOutDate: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).day : "", plannedCheckOutTime: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).time : "", feedingNotes: b.feedingNotes || "" }); }}>Gestisci</button></td></tr>)}</tbody></table></div>
+            <td><button className="btn-outline btn-sm" onClick={() => { setErr(null); setEdit({ ...b, message: "", plannedCheckInDate: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).day : "", plannedCheckInTime: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).time : "", plannedCheckOutDate: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).day : "", plannedCheckOutTime: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).time : "", feedingNotes: b.feedingNotes || "" }); }}>Gestisci</button>
+              {["confermata", "in_corso"].includes(b.status) && <button className="btn-primary btn-sm mt-1 block" onClick={() => setFinishTarget(b)}>Incassa e chiudi</button>}</td></tr>)}</tbody></table></div>
       )}
       <Modal open={!!edit && !finishTarget} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
         {edit && <div className="space-y-3">
@@ -290,7 +291,7 @@ export function Boarding() {
               {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <button className="btn-outline" onClick={() => act("chiedi_info")}>Chiedi informazioni</button>}
               {["richiesta", "info_richieste", "proposta"].includes(edit.status) && <button className="btn-danger" onClick={() => confirm("Rifiutare la richiesta?") && act("rifiuta")}>Rifiuta</button>}
               {edit.status === "confermata" && <button className="btn-navy" onClick={() => act("in_corso")}>Soggiorno iniziato</button>}
-              {edit.status === "in_corso" && <button className="btn-navy" onClick={() => setFinishTarget(edit)}>Fine pensione · riepilogo e saldo</button>}
+              {["confermata", "in_corso"].includes(edit.status) && <button className="btn-navy" onClick={() => setFinishTarget(edit)}>Fine pensione · incassa e chiudi</button>}
               {["confermata", "in_corso"].includes(edit.status) && <button className="btn-ghost text-red-600" onClick={() => confirm("Annullare?") && act("annulla")}>Annulla</button>}
             </div>
           </>}
@@ -301,6 +302,7 @@ export function Boarding() {
       {finishTarget && <BoardingFinishDialog boarding={finishTarget} onClose={() => setFinishTarget(null)} onDone={() => {
         setFinishTarget(null); setEdit(null); qc.invalidateQueries({ queryKey: ["admin-boarding"] }); qc.invalidateQueries({ queryKey: ["dashboard"] });
         qc.invalidateQueries({ queryKey: ["agenda-boarding"] }); qc.invalidateQueries({ queryKey: ["payments"] }); qc.invalidateQueries({ queryKey: ["stats"] });
+        qc.invalidateQueries({ queryKey: ["outstanding"] });
       }} />}
     </div>
   );
@@ -310,7 +312,7 @@ function currentRomeTime() {
   return new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
 }
 
-function BoardingFinishDialog({ boarding, onClose, onDone }: { boarding: any; onClose: () => void; onDone: () => void }) {
+export function BoardingFinishDialog({ boarding, onClose, onDone }: { boarding: any; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [form, setForm] = useState<any>(() => ({
     checkoutDate: todayISO(), checkoutTime: currentRomeTime(), extras: [],

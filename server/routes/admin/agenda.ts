@@ -26,6 +26,7 @@ const baseSelect = {
   reservedOperatorId: appointments.reservedOperatorId, proposedOperatorId: appointments.proposedOperatorId, updatedAt: appointments.updatedAt,
   customerNotes: appointments.customerNotes, adminNotes: appointments.adminNotes, changeRequest: appointments.changeRequest,
   coatKnotsToday: appointments.coatKnotsToday, coatSheddingToday: appointments.coatSheddingToday,
+  specialRequests: appointments.specialRequests,
   durationNeedsReview: appointments.durationNeedsReview,
   requestedServiceIds:appointments.requestedServiceIds,alternativeAvailability:appointments.alternativeAvailability,
   servicePriceSnapshot:appointments.servicePriceSnapshot,
@@ -471,7 +472,10 @@ r.get("/treatments", requirePerm("clienti", "agenda_view"), h(async (req, res) =
     operatorId: z.coerce.number().int().optional(), from: zDay.optional(), to: zDay.optional(), q: z.string().max(80).optional(),
     page: z.coerce.number().int().min(1).default(1), format: z.enum(["xlsx", "pdf"]).optional(),
   }).parse(req.query);
-  const conds: any[] = [eq(appointments.status, "completata")];
+  // Trattamenti eseguiti: completati, oppure già svolti e (anche in parte) incassati senza essere stati chiusi.
+  const paidSql = sql`exists (select 1 from payments p where p.appointment_id = ${appointments.id} and p.status = 'pagato' and p.kind <> 'rimborso')`;
+  const conds: any[] = [or(eq(appointments.status, "completata"),
+    and(inArray(appointments.status, ["confermata", "attesa_pagamento"]), lt(appointments.startAt, new Date()), paidSql))];
   if (q.dogId) conds.push(eq(appointments.dogId, q.dogId));
   if (q.customerId) conds.push(eq(appointments.customerId, q.customerId));
   if (q.serviceId) conds.push(eq(appointments.serviceId, q.serviceId));
@@ -486,6 +490,31 @@ r.get("/treatments", requirePerm("clienti", "agenda_view"), h(async (req, res) =
   }).from(appointments).innerJoin(services, eq(services.id, appointments.serviceId)).innerJoin(dogs, eq(dogs.id, appointments.dogId))
     .innerJoin(users, eq(users.id, appointments.customerId)).leftJoin(operators, eq(operators.id, appointments.operatorId))
     .where(and(...conds)).orderBy(desc(appointments.startAt)).limit(q.format ? 5000 : 50).offset(q.format ? 0 : (q.page - 1) * 50);
+  // Pensione casalinga: soggiorni conclusi o incassati, nello stesso storico (senza filtri servizio/operatore).
+  if (!q.serviceId && !q.operatorId && (q.format || q.page === 1)) {
+    const bConds = [sql`(b.status = 'completata' or (b.status in ('confermata','in_corso') and exists (select 1 from payments p where p.boarding_id = b.id and p.status = 'pagato' and p.kind <> 'rimborso')))`];
+    if (q.dogId) bConds.push(sql`b.dog_id = ${q.dogId}`);
+    if (q.customerId) bConds.push(sql`b.customer_id = ${q.customerId}`);
+    if (q.from) bConds.push(sql`b.end_date >= ${q.from}`);
+    if (q.to) bConds.push(sql`b.start_date <= ${q.to}`);
+    if (q.q) bConds.push(sql`(d.name ilike ${"%" + q.q + "%"} or u.last_name ilike ${"%" + q.q + "%"} or b.admin_notes ilike ${"%" + q.q + "%"})`);
+    const stays = (await db.execute(sql`select b.id, b.status, b.start_date, b.end_date, coalesce(b.actual_check_in_at, b.planned_check_in_at) as check_in,
+        b.price_cents, b.admin_notes, b.dog_id, b.customer_id, d.name as dog_name, u.first_name || ' ' || u.last_name as customer_name,
+        coalesce((select sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end) from payments p where p.boarding_id = b.id and p.status='pagato'),0)::int as paid,
+        (select string_agg(distinct p.method, ', ') from payments p where p.boarding_id = b.id and p.status='pagato') as methods
+      from boarding_requests b join dogs d on d.id = b.dog_id join users u on u.id = b.customer_id
+      where ${sql.join(bConds, sql` and `)} order by b.start_date desc limit ${q.format ? 5000 : 50}`)).rows as any[];
+    const nights = (b: any) => Math.max(1, Math.round((new Date(b.end_date).getTime() - new Date(b.start_date).getTime()) / 86_400_000));
+    const boardingRows = stays.map((b) => ({
+      id: `pensione-${b.id}`, kind: "pensione", boardingId: b.id, startAt: b.check_in ? new Date(b.check_in) : romeToDate(String(b.start_date).slice(0, 10), "09:00"),
+      dogId: b.dog_id, customerId: b.customer_id, dogName: b.dog_name, customerName: b.customer_name,
+      serviceName: `Pensione casalinga · ${nights(b)} ${nights(b) === 1 ? "notte" : "notti"}${b.status === "completata" ? "" : " (in corso)"}`,
+      operatorName: null, durationMin: null, finalPriceCents: b.price_cents, estimatedPriceCents: b.price_cents,
+      paidCents: Number(b.paid), payMethods: b.methods, treatmentNotes: b.admin_notes,
+    }));
+    rows.push(...(boardingRows as any[]));
+    rows.sort((a: any, b: any) => new Date(b.startAt).getTime() - new Date(a.startAt).getTime());
+  }
   if (q.format) {
     const { sendXlsx, sendPdf } = await import("../../services/exporter");
     const sheet = { name: "Storico trattamenti", columns: [
