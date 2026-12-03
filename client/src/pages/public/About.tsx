@@ -16,16 +16,18 @@ export default function AboutPage() {
     { key: "socialTiktok", label: "TikTok", icon: Music2 },
   ].map(item => ({ ...item, url: safeSocialUrl(settings?.site?.[item.key]) })).filter(item => item.url);
   const hasSummary = Number.isInteger(data?.count) && data.count > 0 && typeof data.rating === "number" && data.rating > 0;
-  const googleUrl = safeSocialUrl(data?.googleUrl);
+  // Sempre verso le recensioni, mai verso la cartina (che è già nei contatti).
+  const placeId = typeof data?.googlePlaceId === "string" && /^[A-Za-z0-9_-]{10,}$/.test(data.googlePlaceId) ? data.googlePlaceId : "";
+  const googleUrl = placeId ? `https://search.google.com/local/reviews?placeid=${placeId}`
+    : safeSocialUrl(data?.googleUrl) || `https://www.google.com/search?q=${encodeURIComponent(`Dog's Planet ${business.fullAddress} recensioni`)}`;
   return <CmsPage slug="chi-siamo" fallbackTitle="Chi siamo">
     <section className="mt-10 rounded-3xl bg-brand-sky p-5 sm:p-8" aria-labelledby="reviews-heading">
       <h2 id="reviews-heading" className="text-2xl font-bold">Le recensioni dei nostri clienti</h2>
       {hasSummary && <div className="mt-5">
-        <div className="flex items-center gap-2 text-amber-600"><Star fill="currentColor" aria-hidden="true" /><strong className="text-xl">{data.rating.toLocaleString("it-IT", { maximumFractionDigits: 1 })}/5</strong></div>
+        <div className="flex items-center gap-2 text-amber-500"><span className="flex" aria-hidden="true">{[1, 2, 3, 4, 5].map((n) => <Star key={n} size={22} fill={n <= Math.round(data.rating) ? "currentColor" : "none"} />)}</span><strong className="text-xl text-amber-700">{data.rating.toLocaleString("it-IT", { maximumFractionDigits: 1 })}/5</strong></div>
         <p className="mt-2 font-semibold">{data.count.toLocaleString("it-IT")} recensioni su Google</p>
       </div>}
-      {googleUrl ? <a href={googleUrl} target="_blank" rel="noreferrer" className="btn-outline mt-5 min-h-11">Leggi le recensioni su Google</a>
-        : <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent("Dog's Planet " + business.fullAddress)}`} target="_blank" rel="noreferrer" className="btn-outline mt-5 min-h-11">Cerca Dog's Planet su Google Maps</a>}
+      <a href={googleUrl} target="_blank" rel="noreferrer" className="btn-outline mt-5 min-h-11">Leggi le recensioni su Google</a>
       {data?.source === "manual-fallback" && <p className="mt-3 text-xs text-slate-600">Dati inseriti dal salone; aggiornamento automatico temporaneamente non disponibile.</p>}
       {!!data?.images?.length && <div className="mt-6 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {data.images.map((image: { url: string; alt: string }, index: number) => <a key={image.url} href={image.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl bg-white p-2 focus-visible:ring-2 focus-visible:ring-brand-blue">

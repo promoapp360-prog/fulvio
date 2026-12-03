@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { BUSINESS } from "../../shared/constants";
 import { LEGAL_DEFAULTS } from "../../shared/legal";
 import { PUBLIC_COPY } from "../../shared/public-copy";
+import { DEFAULT_SPECIAL_REQUESTS } from "../../shared/special-requests";
 
 export const DEFAULT_SETTINGS = {
   pricing: {
@@ -19,6 +20,7 @@ export const DEFAULT_SETTINGS = {
     requestBlocksSlot: true,  // le richieste in attesa occupano lo slot
     allowAnyOperator: true,   // il cliente può scegliere "Nessuna preferenza"
     allowCustomerOperatorChoice: false, // preferenza operatore opzionale nel percorso registrato
+    specialRequests: DEFAULT_SPECIAL_REQUESTS, // richieste particolari selezionabili dal cliente
   },
   payments: {
     defaultMode: "negozio",   // nessuno | acconto | saldo | negozio
@@ -145,7 +147,8 @@ export async function publicSettings() {
     selfservice: s.selfservice,
     site: s.site,
     seo: s.seo,
-    booking: { slotMinutes: s.booking.slotMinutes, maxDaysAhead: s.booking.maxDaysAhead, allowAnyOperator: s.booking.allowAnyOperator, allowCustomerOperatorChoice: s.booking.allowCustomerOperatorChoice },
+    booking: { slotMinutes: s.booking.slotMinutes, maxDaysAhead: s.booking.maxDaysAhead, allowAnyOperator: s.booking.allowAnyOperator, allowCustomerOperatorChoice: s.booking.allowCustomerOperatorChoice,
+      specialRequests: (s.booking.specialRequests || []).filter((item) => item.active) },
     loyalty: { enabled: s.loyalty.enabled, pointsPerEuro: s.loyalty.pointsPerEuro },
     shop: s.shop,
     brand: s.brand,

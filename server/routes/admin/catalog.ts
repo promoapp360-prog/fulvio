@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { asc, eq, and } from "drizzle-orm";
+import { asc, eq, and, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { services, serviceVariants, serviceSupplements, servicePricingRules, serviceCategories, operators, operatorServices, operatorShifts, operatorAbsences, resources, users } from "../../../shared/schema";
 import { requirePerm } from "../../auth";
@@ -134,6 +134,25 @@ r.delete("/service-categories/:id", requirePerm("impostazioni"), h(async (req, r
   res.json({ ok: true });
 }));
 
+/** Nuovo ordine (frecce ↑ ↓ nel gestionale): riceve gli id nell'ordine voluto e riscrive sortOrder. */
+const reorderBody = z.object({ ids: z.array(z.number().int().positive()).min(1).max(500) });
+r.post("/service-categories/reorder", requirePerm("impostazioni"), h(async (req, res) => {
+  const { ids } = reorderBody.parse(req.body);
+  await db.transaction(async (tx) => {
+    for (const [index, categoryId] of ids.entries()) await tx.update(serviceCategories).set({ sortOrder: index + 1 }).where(eq(serviceCategories.id, categoryId));
+  });
+  await audit(req, "reorder", "service_category", null, { ids });
+  res.json({ ok: true });
+}));
+r.post("/services/reorder", requirePerm("impostazioni"), h(async (req, res) => {
+  const { ids } = reorderBody.parse(req.body);
+  await db.transaction(async (tx) => {
+    for (const [index, serviceId] of ids.entries()) await tx.update(services).set({ sortOrder: index + 1 }).where(eq(services.id, serviceId));
+  });
+  await audit(req, "reorder", "service", null, { ids });
+  res.json({ ok: true });
+}));
+
 r.post("/services", requirePerm("impostazioni"), h(async (req, res) => {
   const d = serviceSchema.parse(req.body);
   validateServicePrice(d);
@@ -262,6 +281,45 @@ r.patch("/operators/:id", requirePerm("personale"), h(async (req, res) => {
   });
   await audit(req, "update", "operator", oid, req.body);
   res.json(operatorResponse(o, req.user!.role === "admin"));
+}));
+
+/**
+ * Elimina un operatore. Se ha già uno storico (appuntamenti, ore lavorate, liquidazioni…) non si può
+ * cancellare senza perdere i conti: viene archiviato (non attivo, non prenotabile) e sparisce da agenda e prenotazioni.
+ */
+r.delete("/operators/:id", requirePerm("personale"), h(async (req, res) => {
+  const oid = id(req.params.id);
+  const [op] = await db.select().from(operators).where(eq(operators.id, oid));
+  if (!op) throw new HttpError(404, "Operatore non trovato");
+  // Diversi vincoli del database cancellerebbero o svuoterebbero lo storico (ore lavorate, operatore
+  // degli appuntamenti…): lo storico va quindi verificato qui, non lasciato al database.
+  const [usage] = (await db.execute(sql`select
+      (select count(*) from appointments where operator_id = ${oid} or reserved_operator_id = ${oid} or proposed_operator_id = ${oid})
+    + (select count(*) from appointment_work_steps where operator_id = ${oid})
+    + (select count(*) from guest_bookings where operator_id = ${oid} or proposed_operator_id = ${oid})
+    + (select count(*) from work_logs where operator_id = ${oid})
+    + (select count(*) from staff_settlements where operator_id = ${oid})
+    + (select count(*) from agenda_entries where operator_id = ${oid})
+    + (select count(*) from expenses where operator_id = ${oid})
+    + (select count(*) from operator_cost_profiles where operator_id = ${oid})
+    + (select count(*) from recurring_expense_templates where operator_id = ${oid}) as n`)).rows as any[];
+  if (!Number(usage?.n)) {
+    await db.transaction(async (tx) => {
+      await tx.delete(operatorServices).where(eq(operatorServices.operatorId, oid));
+      await tx.delete(operatorShifts).where(eq(operatorShifts.operatorId, oid));
+      await tx.delete(operatorAbsences).where(eq(operatorAbsences.operatorId, oid));
+      await tx.delete(operators).where(eq(operators.id, oid));
+    });
+    await audit(req, "delete", "operator", oid, { name: op.name });
+    return res.json({ deleted: true, archived: false, futureAppointments: 0 });
+  }
+  await db.update(operators).set({ active: false, bookableOnline: false }).where(eq(operators.id, oid));
+  const [future] = (await db.execute(sql`select count(*)::int as n from appointments
+    where (operator_id = ${oid} or reserved_operator_id = ${oid} or proposed_operator_id = ${oid}
+      or id in (select appointment_id from appointment_work_steps where operator_id = ${oid}))
+      and start_at >= now() and status in ('richiesta','in_valutazione','proposta','confermata','attesa_pagamento')`)).rows as any[];
+  await audit(req, "archive", "operator", oid, { name: op.name });
+  res.json({ deleted: false, archived: true, futureAppointments: Number(future?.n || 0) });
 }));
 
 r.use("/absences", crud({

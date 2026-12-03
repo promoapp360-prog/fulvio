@@ -285,17 +285,17 @@ export function rollingFinanceRange() {
 /** Receivables are a current balance, never cash received in the selected period. */
 export async function getOutstanding() {
   const [apps, ords, boarding] = await Promise.all([
-    db.execute(sql`select a.id, a.start_at, a.status, coalesce(a.final_price_cents, a.estimated_price_cents) as price,
+    db.execute(sql`select a.id, a.customer_id, a.start_at, a.status, coalesce(a.final_price_cents, a.estimated_price_cents) as price,
       coalesce((select sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end) from payments p where p.appointment_id = a.id and p.status='pagato'),0)::int as paid,
       u.first_name || ' ' || u.last_name as customer, d.name as dog, s.name as service
       from appointments a join users u on u.id=a.customer_id join dogs d on d.id=a.dog_id join services s on s.id=a.service_id
       where a.status in ('completata','confermata','attesa_pagamento') and coalesce(a.final_price_cents,a.estimated_price_cents) is not null
       order by a.start_at desc`),
-    db.execute(sql`select o.id, o.created_at, o.status, o.total_cents as price,
+    db.execute(sql`select o.id, o.customer_id, o.created_at, o.status, o.total_cents as price,
       coalesce((select sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end) from payments p where p.order_id=o.id and p.status='pagato'),0)::int as paid,
       coalesce(u.first_name || ' ' || u.last_name,'Banco') as customer
       from orders o left join users u on u.id=o.customer_id where o.status <> 'annullato' order by o.created_at desc`),
-    db.execute(sql`select b.id, b.start_date, b.status, b.price_cents as price,
+    db.execute(sql`select b.id, b.customer_id, b.start_date, b.end_date, b.status, b.price_cents as price,
       coalesce((select sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end) from payments p where p.boarding_id=b.id and p.status='pagato'),0)::int as paid,
       u.first_name || ' ' || u.last_name as customer, d.name as dog
       from boarding_requests b join users u on u.id=b.customer_id join dogs d on d.id=b.dog_id

@@ -1,3 +1,4 @@
+import type { SpecialRequestRecord } from "./special-requests";
 // Schema Drizzle – rispecchia esattamente migrations/*.sql (fonte di verità per la struttura).
 import {
   pgTable, serial, bigserial, integer, smallint, varchar, text, boolean, timestamp, date, jsonb, numeric, primaryKey, uuid, uniqueIndex,
@@ -249,6 +250,7 @@ export const appointments = pgTable("appointments", {
   coatKnotsToday: boolean("coat_knots_today").notNull().default(false),
   coatSheddingToday: boolean("coat_shedding_today").notNull().default(false),
   durationNeedsReview: boolean("duration_needs_review").notNull().default(false),
+  specialRequests: jsonb("special_requests").$type<SpecialRequestRecord[]>().notNull().default([]),
   resourceId: integer("resource_id").references(() => resources.id),
   startAt: ts("start_at").notNull(),
   endAt: ts("end_at").notNull(),

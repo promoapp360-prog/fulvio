@@ -8,6 +8,7 @@ import { requirePerm, requireAdmin } from "../../auth";
 import { crud } from "../../crud";
 import { storeUpload, deleteStored } from "../../services/storage";
 import { getSettings, setSetting, DEFAULT_SETTINGS, type SettingsKey } from "../../services/settings";
+import { specialRequestsConfigSchema } from "../../../shared/special-requests";
 import { audit } from "../../services/audit";
 import { h, HttpError, id, zOptStr } from "../../util";
 import { emailTemplates } from "../../../shared/schema";
@@ -121,6 +122,7 @@ r.put("/settings/:key", h(async (req, res) => {
     const b = z.object({
       slotMinutes: z.number().int().min(5).max(240), bufferMin: z.number().int().min(0).max(120), minNoticeHours: z.number().int().min(0).max(720),
        maxDaysAhead: z.number().int().min(1).max(365), requestBlocksSlot: z.boolean(), allowAnyOperator: z.boolean(), allowCustomerOperatorChoice: z.boolean().optional(),
+       specialRequests: specialRequestsConfigSchema,
     }).partial().parse(clean);
     Object.assign(clean, b);
   }

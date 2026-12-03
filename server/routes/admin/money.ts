@@ -9,7 +9,7 @@ import { audit } from "../../services/audit";
 import { ensureCard, adjust, redeem, reverseFor, extendExpiry, upcomingExpiries } from "../../services/loyalty";
 import { sendXlsx, sendPdf } from "../../services/exporter";
 import { services as servicesT, dogs as dogsT } from "../../../shared/schema";
-import { paidTotal, logEvent } from "../../services/appointments";
+import { paidTotal, logEvent, applyAction } from "../../services/appointments";
 import { notifyAppointmentConfirmed, pushAppointmentConfirmed } from "../../services/appointment-mail";
 import { scheduleOneSignalReminder } from "../../services/onesignal";
 import { kickQueue } from "../../services/email";
@@ -281,7 +281,61 @@ r.post("/payments", requirePerm("pagamenti"), h(async (req, res) => {
   kickQueue();
   if (confirmedAppointmentId) await pushAppointmentConfirmed(confirmedAppointmentId);
   if (p.appointmentId) await scheduleOneSignalReminder(p.appointmentId);
-  res.status(201).json(p);
+  const completed = p.appointmentId && p.status === "pagato" && p.kind !== "rimborso" ? await completeIfSettled(p.appointmentId, req.user!) : false;
+  res.status(201).json({ ...p, appointmentCompleted: completed });
+}));
+
+/**
+ * Appuntamento già svolto (orario passato) e saldato per intero: passa a "completata" così compare
+ * nello storico trattamenti e assegna i punti Fidelity. Un errore qui non annulla l'incasso già registrato.
+ */
+async function completeIfSettled(appointmentId: number, actor: { id: number; role: string }) {
+  try {
+    const [a] = await db.select().from(appointments).where(eq(appointments.id, appointmentId));
+    if (!a || !["confermata", "attesa_pagamento"].includes(a.status) || a.startAt.getTime() > Date.now()) return false;
+    const price = a.finalPriceCents ?? a.estimatedPriceCents;
+    if (price == null || (await paidTotal(a.id)) < price) return false;
+    await applyAction(a.id, actor, { action: "completa" });
+    return true;
+  } catch (error) {
+    console.error("[pagamenti] completamento automatico non riuscito", appointmentId, error);
+    return false;
+  }
+}
+
+/**
+ * Collega a un appuntamento o a un soggiorno un incasso registrato senza riferimento,
+ * così esce dai "Da incassare". Solo incassi validi, non rimborsi e non self-service.
+ */
+r.post("/payments/:id/link", requirePerm("pagamenti"), h(async (req, res) => {
+  const d = z.object({
+    appointmentId: z.number().int().positive().nullable().optional(),
+    boardingId: z.number().int().positive().nullable().optional(),
+  }).refine((v) => !!v.appointmentId !== !!v.boardingId, "Scegli un appuntamento oppure un soggiorno.").parse(req.body);
+  const payment = await db.transaction(async (tx) => {
+    const [p] = await tx.select().from(payments).where(eq(payments.id, id(req.params.id))).for("update");
+    if (!p) throw new HttpError(404, "Incasso non trovato.");
+    if (p.appointmentId || p.orderId || p.boardingId) throw new HttpError(409, "Questo incasso è già collegato.");
+    if (p.status !== "pagato" || p.kind === "rimborso") throw new HttpError(400, "Si possono collegare solo incassi validi.");
+    let customerId: number;
+    if (d.appointmentId) {
+      const [a] = await tx.select().from(appointments).where(eq(appointments.id, d.appointmentId));
+      if (!a) throw new HttpError(404, "Appuntamento non trovato.");
+      customerId = a.customerId;
+    } else {
+      const [b] = (await tx.execute(sql`select id, customer_id from boarding_requests where id = ${d.boardingId} for update`)).rows as any[];
+      if (!b) throw new HttpError(404, "Soggiorno non trovato.");
+      customerId = b.customer_id;
+    }
+    if (p.customerId && p.customerId !== customerId) throw new HttpError(400, "L’incasso è intestato a un altro cliente.");
+    const [row] = await tx.update(payments).set({ appointmentId: d.appointmentId ?? null, boardingId: d.boardingId ?? null, customerId })
+      .where(eq(payments.id, p.id)).returning();
+    if (d.appointmentId) await logEvent(tx, d.appointmentId, req.user!.id, "pagamento_collegato", null, null, { paymentId: p.id, amountCents: p.amountCents });
+    return row;
+  });
+  await audit(req, "link", "payment", payment.id, d);
+  const completed = payment.appointmentId ? await completeIfSettled(payment.appointmentId, req.user!) : false;
+  res.json({ ...payment, appointmentCompleted: completed });
 }));
 
 /** Annullamento di una registrazione errata (non si cancella: resta tracciata). */

@@ -42,6 +42,27 @@ export function Services() {
     catch (e) { setErr(e); }
   };
   const cats = Array.from(new Set([...(categories || []).map((c) => c.name), ...(data || []).map((s) => s.category)]));
+  const [ordering, setOrdering] = useState(false);
+  const reorder = async (endpoint: string, ids: number[]) => {
+    setOrdering(true);
+    try { await post(endpoint, { ids }); await qc.invalidateQueries({ queryKey: ["admin-services"] }); await qc.invalidateQueries({ queryKey: ["admin-service-categories"] }); qc.invalidateQueries({ queryKey: ["public-services"] }); }
+    catch (e: any) { toast(e.message || "Ordine non salvato", "err"); }
+    finally { setOrdering(false); }
+  };
+  const moveCategory = (name: string, dir: -1 | 1) => {
+    const list = (categories || []).map((c) => c);
+    const i = list.findIndex((c) => c.name === name), j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    void reorder("/api/admin/service-categories/reorder", list.map((c) => c.id));
+  };
+  const moveService = (category: string, id: number, dir: -1 | 1) => {
+    const list = (data || []).filter((s) => s.category === category);
+    const i = list.findIndex((s) => s.id === id), j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    void reorder("/api/admin/services/reorder", list.map((s) => s.id));
+  };
   const knownCategoryNames = new Set((categories || []).map((c) => c.name));
   const selectableCats = Array.from(new Set([
     ...(categories || []).filter((c) => c.active).map((c) => c.name),
@@ -54,7 +75,7 @@ export function Services() {
       <PageTitle title="Gestione prestazioni e listino" subtitle="Catalogo condiviso con il sito e le richieste online">
         {tab === "servizi" && <button className="btn-primary btn-sm" onClick={() => open({})}><Plus size={14} /> Nuovo servizio</button>}
       </PageTitle>
-      <Tabs value={tab} onChange={setTab} items={[{ value: "servizi", label: "Prestazioni" }, { value: "categorie", label: "Categorie" }, { value: "supplementi", label: "Supplementi" }, { value: "tariffe", label: "Tariffe" }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ value: "servizi", label: "Prestazioni" }, { value: "categorie", label: "Categorie" }, { value: "supplementi", label: "Supplementi" }, { value: "richieste", label: "Richieste particolari" }, { value: "tariffe", label: "Tariffe" }]} />
       {tab === "categorie" ? (
         <ResourceManager title="Categorie prestazioni" subtitle="Gestione interna del catalogo; archiviare una categoria non elimina le richieste già ricevute." endpoint="/api/admin/service-categories" deletePrompt="Archiviare la categoria? I servizi e le richieste già ricevute resteranno consultabili."
           defaults={{ sortOrder: 0, active: true, visible: true }}
@@ -66,7 +87,7 @@ export function Services() {
           ]}
           columns={[{ key: "name", label: "Categoria" }, { key: "sortOrder", label: "Ordine" }, { key: "active", label: "Attiva", render: (r) => r.active ? "Sì" : "No" }, { key: "visible", label: "Visibile", render: (r) => r.visible ? "Sì" : "No" }]}
         />
-      ) : tab === "tariffe" ? <HourlyRateSettings /> : tab === "supplementi" ? (
+      ) : tab === "tariffe" ? <HourlyRateSettings /> : tab === "richieste" ? <SpecialRequestsSettings /> : tab === "supplementi" ? (
         <ResourceManager title="Supplementi" subtitle="Il prezzo e la durata extra restano in proposta: non si applicano automaticamente e devono essere confermati dal salone." endpoint="/api/admin/supplements"
           defaults={{ condition: "manuale", conditionLabel: "", description: "", priceCents: 0, pricingType: "fisso", percentageBasisPoints: null, requiresConfirmation: true, extraMin: 0, active: true }}
           fields={[
@@ -84,26 +105,37 @@ export function Services() {
           transform={(b) => ({ ...b, priceCents: b.priceCents ?? 0 })}
           columns={[{ key: "name", label: "Supplemento" }, { key: "conditionLabel", label: "Causa" , render: (r) => r.conditionLabel || r.condition}, { key: "pricingType", label: "Calcolo" }, { key: "priceCents", label: "Prezzo base", render: (r) => euro(r.priceCents) }, { key: "extraMin", label: "+ min" }]}
         />
-      ) : isLoading ? <Spinner /> : cats.map((c) => (
+      ) : isLoading ? <Spinner /> : <>
+        <p className="mb-4 rounded-xl bg-brand-sky p-3 text-sm text-brand-navy">Usa le frecce ↑ ↓ per cambiare l’ordine delle categorie e dei servizi: è lo stesso ordine del listino sul sito e della richiesta di prenotazione. Per cambiare nome, descrizione o prezzi clicca sulla matita.</p>
+        {cats.map((c, ci) => (
         <section key={c} className="mb-6">
-          <h2 className="mb-2 text-lg font-bold">{c}</h2>
+          <div className="mb-2 flex items-center gap-2">
+            <h2 className="text-lg font-bold">{c}</h2>
+            {(categories || []).some((x) => x.name === c) && <>
+              <button className="btn-ghost btn-sm min-h-11" aria-label={`Sposta su la categoria ${c}`} disabled={ordering || ci === 0} onClick={() => moveCategory(c, -1)}>↑</button>
+              <button className="btn-ghost btn-sm min-h-11" aria-label={`Sposta giù la categoria ${c}`} disabled={ordering || ci === (categories || []).length - 1} onClick={() => moveCategory(c, 1)}>↓</button>
+            </>}
+          </div>
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
             <table className="table-dp"><thead><tr><th>Servizio</th><th>Prezzo</th><th>Durata</th><th>Operatori</th><th>Stato</th><th /></tr></thead>
-              <tbody>{data!.filter((s) => s.category === c).map((s) => (
+              <tbody>{data!.filter((s) => s.category === c).map((s, si, arr) => (
                 <tr key={s.id}>
                   <td className="font-bold">{s.name}</td>
                   <td>{s.pricingType === "fascia" && s.priceCents != null && s.priceMaxCents != null ? `${euro(s.priceCents)}–${euro(s.priceMaxCents)}` : s.pricingType === "orario" ? "Orario" : s.pricingType === "percentuale" ? "Percentuale" : s.pricingType === "preventivo" ? "Da valutare" : s.priceCents != null ? `${s.pricingType === "da" ? "da " : ""}${euro(s.priceCents)}` : <span className="text-amber-600">da impostare</span>}{s.pricingRules?.length > 0 && <span className="block text-xs text-slate-500">{s.pricingRules.length} regole prezzo</span>}{s.variants?.length > 0 && <span className="block text-xs text-slate-500">{s.variants.length} varianti taglia</span>}</td>
                   <td>{s.durationMin} min</td>
                   <td className="text-xs">{ops?.filter((o) => s.operatorIds.includes(o.id)).map((o) => o.name).join(", ") || <span className="text-red-600">nessuno</span>}</td>
                   <td className="text-xs">{s.active ? "Attivo" : "Archiviato"} · {s.visible ? "visibile" : "nascosto"} · {s.bookable ? "prenotabile" : "non prenotabile"} · {s.species}</td>
-                  <td className="whitespace-nowrap"><button className="btn-ghost btn-sm" aria-label={`Modifica ${s.name}`} onClick={() => open(s)}><Pencil size={14} /></button>
+                  <td className="whitespace-nowrap">
+                    <button className="btn-ghost btn-sm" aria-label={`Sposta su ${s.name}`} disabled={ordering || si === 0} onClick={() => moveService(c, s.id, -1)}>↑</button>
+                    <button className="btn-ghost btn-sm" aria-label={`Sposta giù ${s.name}`} disabled={ordering || si === arr.length - 1} onClick={() => moveService(c, s.id, 1)}>↓</button>
+                    <button className="btn-ghost btn-sm" aria-label={`Modifica ${s.name}`} onClick={() => open(s)}><Pencil size={14} /></button>
                     <button className="btn-ghost btn-sm" aria-label={`Duplica ${s.name}`} onClick={() => open({ ...s, id: undefined, slug: undefined, name: `${s.name} (copia)`, active: false, visible: false, bookable: false })}><Copy size={14} /></button>
                     {s.active&&<button className="btn-ghost btn-sm text-red-600" aria-label={`Archivia ${s.name}`} onClick={async () => { if (confirm("Archiviare il servizio? I dati delle richieste già ricevute resteranno consultabili.")) { await del(`/api/admin/services/${s.id}`); qc.invalidateQueries({ queryKey: ["admin-services"] }); qc.invalidateQueries({ queryKey: ["public-services"] }); } }}><Trash2 size={14} /></button>}</td>
                 </tr>
               ))}</tbody></table>
           </div>
         </section>
-      ))}
+      ))}</>}
       <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.id ? `Modifica ${edit.name}` : "Nuovo servizio"} wide>
         {edit && (
           <form onSubmit={(e) => { e.preventDefault(); save(); }} className="space-y-4">
@@ -161,6 +193,66 @@ export function Services() {
   );
 }
 
+const KIND_LABELS: Record<string, string> = { nessuna: "Nessuna domanda", scala: "Domanda da 1 a 10", scelte: "Domanda con scelte" };
+const slugKey = (label: string) => label.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "richiesta";
+
+/** Elenco delle richieste particolari selezionabili dal cliente nella richiesta di prenotazione. */
+function SpecialRequestsSettings() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { data: settings, isLoading } = useQuery<any>({ queryKey: ["admin-settings"], queryFn: () => get("/api/admin/settings") });
+  const [list, setList] = useState<any[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const items: any[] = list ?? settings?.booking?.specialRequests ?? [];
+  const change = (i: number, patchValue: any) => setList(items.map((item, j) => j === i ? { ...item, ...patchValue } : item));
+  const move = (i: number, dir: -1 | 1) => { const next = [...items]; const j = i + dir; if (j < 0 || j >= next.length) return; [next[i], next[j]] = [next[j], next[i]]; setList(next); };
+  const add = () => setList([...items, { key: "", label: "", description: "", kind: "nessuna", question: "", choices: [], active: true, isNew: true }]);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const used = new Set<string>();
+      const specialRequests = items.map(({ isNew, choicesText, ...item }) => {
+        let key = item.key || slugKey(item.label);
+        while (used.has(key)) key = `${key}-2`.slice(0, 40);
+        used.add(key);
+        const choices = choicesText !== undefined ? String(choicesText).split(",").map((c: string) => c.trim()).filter(Boolean) : item.choices || [];
+        return { ...item, key, choices: item.kind === "scelte" ? choices : [], question: item.kind === "nessuna" ? "" : item.question };
+      });
+      await put("/api/admin/settings/booking", { specialRequests });
+      await qc.invalidateQueries({ queryKey: ["admin-settings"] }); await qc.invalidateQueries({ queryKey: ["public-settings"] });
+      setList(null); toast("Richieste particolari salvate");
+    } catch (e) { setErr(e); }
+    finally { setBusy(false); }
+  };
+  if (isLoading) return <Spinner />;
+  return <section className="card max-w-4xl space-y-4">
+    <div><h2 className="text-lg font-bold">Richieste particolari</h2>
+      <p className="mt-1 text-sm text-slate-600">Il cliente le vede al passo “Info del giorno” della richiesta di prenotazione. Le risposte compaiono nella scheda dell’appuntamento e la durata viene segnata da verificare. Usa le frecce per cambiare l’ordine.</p></div>
+    {items.map((item, i) => <div key={i} className={`rounded-xl border p-3 ${item.active ? "" : "opacity-60"}`}>
+      <div className="grid gap-3 sm:grid-cols-[1fr_200px_auto]">
+        <Field label="Nome *"><input className="input" value={item.label} onChange={(e) => change(i, { label: e.target.value })} /></Field>
+        <Field label="Domanda al cliente"><select className="input" value={item.kind} onChange={(e) => change(i, { kind: e.target.value })}>{Object.entries(KIND_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <div className="flex items-end gap-1">
+          <button type="button" className="btn-ghost btn-sm min-h-11" aria-label="Sposta su" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+          <button type="button" className="btn-ghost btn-sm min-h-11" aria-label="Sposta giù" disabled={i === items.length - 1} onClick={() => move(i, 1)}>↓</button>
+          <button type="button" className="btn-ghost btn-sm min-h-11 text-red-600" aria-label="Elimina" onClick={() => confirm(`Eliminare "${item.label || "questa richiesta"}"? Le prenotazioni già ricevute la conservano.`) && setList(items.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+        </div>
+        <Field label="Spiegazione per il cliente" className="sm:col-span-3"><input className="input" value={item.description || ""} onChange={(e) => change(i, { description: e.target.value })} /></Field>
+        {item.kind !== "nessuna" && <Field label="Testo della domanda *" className="sm:col-span-2"><input className="input" value={item.question || ""} onChange={(e) => change(i, { question: e.target.value })} placeholder={item.kind === "scala" ? "Es. Da 1 a 10, quanto perde pelo ultimamente?" : "Es. Quali parassiti hai notato?"} /></Field>}
+        {item.kind === "scelte" && <Field label="Scelte (separate da virgola) *"><input className="input" value={item.choicesText ?? (item.choices || []).join(", ")} onChange={(e) => change(i, { choicesText: e.target.value })} placeholder="Pulci, Pidocchi, Zecche" /></Field>}
+        <Check checked={item.active} onChange={(v) => change(i, { active: v })} label="Visibile ai clienti" />
+      </div>
+    </div>)}
+    <ErrorBox error={err} />
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="btn-outline min-h-11" onClick={add}><Plus size={14} /> Aggiungi richiesta</button>
+      <button type="button" className="btn-primary min-h-11" disabled={busy || list === null || items.some((item) => !item.label.trim())} onClick={save}>{busy ? "Salvataggio…" : "Salva modifiche"}</button>
+      {list !== null && <button type="button" className="btn-ghost min-h-11" onClick={() => setList(null)}>Annulla modifiche</button>}
+    </div>
+  </section>;
+}
+
 function HourlyRateSettings() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -211,6 +303,17 @@ export function Operators() {
     catch (e) { setErr(e); }
   };
   const setShift = (i: number, k: string, v: any) => { const sh = [...edit.shifts]; sh[i] = { ...sh[i], [k]: v }; setEdit({ ...edit, shifts: sh }); };
+  const remove = async () => {
+    if (!confirm(`Eliminare ${edit.name}? Se ha già appuntamenti, ore lavorate o liquidazioni verrà archiviato: sparisce da agenda e prenotazioni ma resta nei report.`)) return;
+    setErr(null);
+    try {
+      const result = await del(`/api/admin/operators/${edit.id}`);
+      toast(result.deleted ? "Operatore eliminato" : result.futureAppointments
+        ? `Operatore archiviato. Ha ancora ${result.futureAppointments} appuntamenti futuri da riassegnare in agenda.`
+        : "Operatore archiviato: aveva già uno storico, che resta nei report", result.futureAppointments ? "err" : undefined);
+      setEdit(null); qc.invalidateQueries();
+    } catch (e) { setErr(e); }
+  };
 
   return (
     <div>
@@ -265,7 +368,10 @@ export function Operators() {
               <button type="button" className="btn-outline btn-sm mt-2" onClick={() => setEdit({ ...edit, shifts: [...edit.shifts, { weekday: 1, startTime: "09:00", endTime: "19:00", breakStart: "", breakEnd: "" }] })}><Plus size={14} /> Aggiungi turno</button>
             </div>
             <ErrorBox error={err} />
-            <button className="btn-primary">Salva operatore</button>
+            <div className="flex flex-wrap justify-between gap-2">
+              <button className="btn-primary">Salva operatore</button>
+              {edit.id && <button type="button" className="btn-ghost min-h-11 text-red-600" onClick={remove}><Trash2 size={14} /> Elimina operatore</button>}
+            </div>
           </form>
         )}
       </Modal>

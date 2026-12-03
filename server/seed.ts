@@ -1,6 +1,6 @@
 // Dati iniziali: eseguito all'avvio, inserisce solo ciò che manca (idempotente).
 import crypto from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { db, pool } from "./db";
 import { users, services, serviceCategories, servicePricingRules, serviceSupplements, operators, operatorServices, operatorShifts, pages, faqs, settings } from "../shared/schema";
 import { hashPassword } from "./auth";
@@ -40,17 +40,17 @@ const OPERATORS = [
 ];
 
 const REFERENCE_CATEGORIES = [
-  "Bagno pelo raso", "Bagno pelo medio", "Bagno pelo lungo", "Stripping senza bagno",
-  "Bagno e tosatura con rifinitura a forbice", "Bagno e taglio interamente a forbice",
+  "Bagno pelo corto", "Bagno pelo medio", "Bagno pelo lungo", "Stripping + bagno",
+  "Lavaggio e tosatura", "Taglio completo a forbice",
   "Toelettatura gatti", "Trattamenti aggiuntivi",
 ];
 const REFERENCE_CATALOG: any[] = [
-  { slug: "fnt-2025-bagno-pelo-raso", name: "Bagno cani — pelo raso", category: "Bagno pelo raso", species: "cane", type: "da", rules: [["piccola",2500],["media",3500],["grande",5000],["gigante",6000]] },
+  { slug: "fnt-2025-bagno-pelo-raso", name: "Bagno cani — pelo corto", category: "Bagno pelo corto", species: "cane", type: "da", rules: [["piccola",2500],["media",3500],["grande",5000],["gigante",6000]] },
   { slug: "fnt-2025-bagno-pelo-medio", name: "Bagno cani — pelo medio", category: "Bagno pelo medio", species: "cane", type: "da", rules: [["piccola",3500],["media",5000],["grande",6000],["gigante",7000]] },
   { slug: "fnt-2025-bagno-pelo-lungo", name: "Bagno cani — pelo lungo", category: "Bagno pelo lungo", species: "cane", type: "da", rules: [["piccola",4000],["media",6000],["grande",8000],["gigante",10000]] },
-  { slug: "fnt-2025-stripping", name: "Stripping senza bagno", category: "Stripping senza bagno", species: "cane", type: "da", rules: [["mini",6000],["piccola",7500],["media",9000],["grande",13000],["gigante",15000]] },
-  { slug: "fnt-2025-bagno-tosatura-forbice", name: "Bagno e tosatura con rifinitura a forbice", category: "Bagno e tosatura con rifinitura a forbice", species: "cane", type: "da", rules: [["piccola",5500],["media",7000],["grande",9000],["gigante",12000]] },
-  { slug: "fnt-2025-bagno-taglio-forbice", name: "Bagno e taglio interamente a forbice", category: "Bagno e taglio interamente a forbice", species: "cane", type: "da", rules: [["piccola",7000],["media",10000],["grande",13000],["gigante",16000]] },
+  { slug: "fnt-2025-stripping", name: "Stripping + bagno", category: "Stripping + bagno", species: "cane", type: "da", rules: [["mini",6000],["piccola",7500],["media",9000],["grande",13000],["gigante",15000]] },
+  { slug: "fnt-2025-bagno-tosatura-forbice", name: "Lavaggio e tosatura", category: "Lavaggio e tosatura", species: "cane", type: "da", rules: [["piccola",5500],["media",7000],["grande",9000],["gigante",12000]] },
+  { slug: "fnt-2025-bagno-taglio-forbice", name: "Taglio completo a forbice", category: "Taglio completo a forbice", species: "cane", type: "da", rules: [["piccola",7000],["media",10000],["grande",13000],["gigante",16000]] },
   { slug: "fnt-2025-gatto-bagno", name: "Bagno gatto", category: "Toelettatura gatti", species: "gatto", type: "da", price: 5500 },
   { slug: "fnt-2025-gatto-tosatura", name: "Tosatura gatto", category: "Toelettatura gatti", species: "gatto", type: "da", price: 5500 },
   { slug: "fnt-2025-gatto-bagno-tosatura", name: "Bagno e tosatura gatto", category: "Toelettatura gatti", species: "gatto", type: "da", price: 8000 },
@@ -71,6 +71,64 @@ function importedRules(entry: any, serviceId: number) {
   })) : entry.type === "percentuale" ? [{
     serviceId, pricingType: entry.type, percentageBasisPoints: entry.percent, active: true, sortOrder: 0,
   }] : [];
+}
+
+// ---- Listino dicembre 2026: nomi e ordine richiesti dal salone (una sola volta) ----
+const LISTINO_V3_KEY = "service_catalog_order_v3";
+/** Vecchio nome → nuovo nome, per categorie e prestazioni rimaste come le aveva create il seeder. */
+const LISTINO_V3_RENAMES: Array<[string, string]> = [
+  ["Bagno pelo raso", "Bagno pelo corto"],
+  ["Bagno cani — pelo raso", "Bagno cani — pelo corto"],
+  ["Stripping senza bagno", "Stripping + bagno"],
+  ["Bagno e tosatura con rifinitura a forbice", "Lavaggio e tosatura"],
+  ["Bagno e taglio interamente a forbice", "Taglio completo a forbice"],
+];
+const LISTINO_V3_ORDER = [
+  "Bagno pelo corto", "Bagno pelo medio", "Bagno pelo lungo", "Bagno + aggiustatine", "Lavaggio e tosatura",
+  "Lavaggio e dettagli a forbice", "Taglio completo a forbice", "Stripping + bagno",
+];
+const LISTINO_V3_NEW: Array<{ slug: string; name: string; description: string }> = [
+  { slug: "bagno-aggiustatine", name: "Bagno + aggiustatine", description: "Bagno con occhietti, frangia, coda, rasatura igienica, rasatura palmi e unghie." },
+  { slug: "lavaggio-dettagli-forbice", name: "Lavaggio e dettagli a forbice", description: "Lavaggio e rifinitura a forbice dei dettagli che ci indichi nelle note." },
+];
+async function listinoV3Done() {
+  const [marker] = await db.select().from(settings).where(eq(settings.key, LISTINO_V3_KEY)).limit(1);
+  return !!marker;
+}
+/** Prima del seeder di riferimento: rinomina, così il seeder non ricrea le vecchie categorie. */
+async function renameListinoV3() {
+  if (await listinoV3Done()) return;
+  await db.transaction(async (tx) => {
+    for (const [from, to] of LISTINO_V3_RENAMES) {
+      const [oldCategory] = await tx.select().from(serviceCategories).where(eq(serviceCategories.name, from)).limit(1);
+      const [newCategory] = await tx.select().from(serviceCategories).where(eq(serviceCategories.name, to)).limit(1);
+      if (oldCategory && !newCategory) await tx.update(serviceCategories).set({ name: to }).where(eq(serviceCategories.id, oldCategory.id));
+      else if (oldCategory && newCategory) await tx.update(serviceCategories).set({ active: false, visible: false, archivedAt: new Date() }).where(eq(serviceCategories.id, oldCategory.id));
+      await tx.update(services).set({ category: to }).where(eq(services.category, from));
+      await tx.update(services).set({ name: to }).where(eq(services.name, from));
+    }
+  });
+}
+/** Dopo il seeder: crea le due nuove voci (senza prezzo, non prenotabili finché il salone non le completa) e applica l'ordine. */
+async function finishListinoV3() {
+  if (await listinoV3Done()) return;
+  await db.transaction(async (tx) => {
+    for (const entry of LISTINO_V3_NEW) {
+      await tx.insert(serviceCategories).values({ name: entry.name, sortOrder: 0 }).onConflictDoNothing();
+      const [existing] = await tx.select({ id: services.id }).from(services)
+        .where(sql`${services.slug} = ${entry.slug} or lower(${services.name}) = lower(${entry.name})`).limit(1);
+      if (!existing) await tx.insert(services).values({
+        slug: entry.slug, name: entry.name, category: entry.name, species: "cane", description: entry.description,
+        priceCents: null, pricingType: "da", priceFrom: true, durationMin: 60, bookable: false, active: true, visible: true, sortOrder: 0,
+      });
+    }
+    const [stripping] = await tx.select().from(services).where(eq(services.name, "Stripping + bagno")).limit(1);
+    if (stripping && !stripping.description) await tx.update(services).set({ description: "Lo stripping si esegue sempre con il bagno, che viene aggiunto automaticamente alla richiesta." }).where(eq(services.id, stripping.id));
+    const all = await tx.select().from(serviceCategories).orderBy(asc(serviceCategories.sortOrder), asc(serviceCategories.id));
+    const ordered = [...LISTINO_V3_ORDER.map((name) => all.find((c) => c.name === name)).filter(Boolean), ...all.filter((c) => !LISTINO_V3_ORDER.includes(c.name))] as typeof all;
+    for (const [index, category] of ordered.entries()) await tx.update(serviceCategories).set({ sortOrder: index + 1 }).where(eq(serviceCategories.id, category.id));
+    await tx.insert(settings).values({ key: LISTINO_V3_KEY, value: "1" }).onConflictDoNothing();
+  });
 }
 
 /** Importa i riferimenti mancanti e applica una sola volta la tariffazione iniziale al catalogo esistente. */
@@ -168,7 +226,7 @@ async function seedReferenceCatalog() {
 
     // Sposta i prezzi delle tre voci già presenti senza toccarne operatori, durata o storico.
     const migrations: { referenceSlug: string; targetSlug: string; category: string; targetName?: string; type: string }[] = [
-      { referenceSlug: "fnt-2025-stripping", targetSlug: "stripping-naturale", category: "Stripping senza bagno", targetName: "Stripping senza bagno", type: "da" },
+      { referenceSlug: "fnt-2025-stripping", targetSlug: "stripping-naturale", category: "Stripping + bagno", targetName: "Stripping + bagno", type: "da" },
       { referenceSlug: "fnt-2025-extra-1", targetSlug: "taglio-unghie", category: "Trattamenti aggiuntivi", type: "da" },
       { referenceSlug: "fnt-2025-extra-2", targetSlug: "rasatura-sotto-i-piedi", category: "Trattamenti aggiuntivi", targetName: "Rasature igieniche e interdigitali", type: "da" },
     ];
@@ -310,7 +368,9 @@ export async function seedIfEmpty() {
     });
     console.log("[seed] Servizi e operatori iniziali creati (prezzi da impostare nel gestionale)");
   }
+  await renameListinoV3();
   await seedReferenceCatalog();
+  await finishListinoV3();
 
   for (const pg of PAGES) await db.insert(pages).values({
     ...pg,

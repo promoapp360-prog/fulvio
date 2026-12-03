@@ -20,7 +20,8 @@ export async function publicReviews() {
   const { reviews } = await getSettings();
   const cacheKey = JSON.stringify(reviews) + Boolean(process.env.GOOGLE_PLACES_API_KEY);
   if (cached?.key === cacheKey && Date.now() - cached.at < 10 * 60_000) return cached.result;
-  let result: Record<string, unknown> = { ...reviews, googlePlaceId: undefined, source: "manual" };
+  // L'ID luogo di Google non è un dato riservato: serve al sito per aprire direttamente la pagina delle recensioni.
+  let result: Record<string, unknown> = { ...reviews, source: "manual" };
   if (reviews.googlePlaceId && process.env.GOOGLE_PLACES_API_KEY) {
     try {
       result = { ...result, ...await googleReviewSummary(reviews.googlePlaceId, process.env.GOOGLE_PLACES_API_KEY), source: "google" };

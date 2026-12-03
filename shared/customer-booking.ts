@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { specialRequestAnswerSchema } from "./special-requests";
 
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Rome" }).format(new Date());
 export const calendarDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Indica una data valida")
@@ -51,6 +52,7 @@ export const appointmentRequestSchema = z.object({
   dogId: z.number().int().positive(), serviceIds: z.array(z.number().int().positive()).min(1).max(10),
   date: calendarDay, time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
   coatSheddingToday: z.boolean(), coatKnotsToday: z.boolean(),
+  specialRequests: z.array(specialRequestAnswerSchema).max(30).default([]),
   preferredOperatorId: z.number().int().positive().nullable().optional(),
   notes: z.string().trim().max(2000).default(""), alternativeAvailability: z.string().trim().max(500).default(""),
   requestKey: z.string().uuid(),
@@ -65,6 +67,7 @@ export function bookingServiceIds(ids: number[], catalog: BookingService[], coat
   const result = [...new Set(ids)];
   if (!catalog.some(service => result.includes(service.id) && isStripping(service))) return result;
   if (catalog.some(service => result.includes(service.id) && isBath(service))) return result;
+  // Il pelo "corto" usa il bagno con codice interno "pelo-raso": il codice resta fisso, il nome visibile è modificabile.
   const suffix = coatLength === "lungo" ? "lungo" : coatLength === "medio" ? "medio" : "raso";
   const enabled = catalog.filter(service => service.active !== false && service.bookable !== false && service.visible !== false);
   const bath = enabled.find(service => service.slug === `fnt-2025-bagno-pelo-${suffix}`) ||
