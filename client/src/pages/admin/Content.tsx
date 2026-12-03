@@ -157,7 +157,7 @@ export function Content() {
         <LegalChecklist/>
       </div>}
       {tab === "pagine" && (
-        <ResourceManager title="Pagine" endpoint="/api/admin/pages" searchable canDelete={false} defaults={{ published: true, body: "" }}
+        <ResourceManager title="Pagine" subtitle="Per le istruzioni del lavaggio cerca Self-Service (indirizzo self-service), premi Modifica e aggiorna Testo. Salva: la pagina pubblica leggerà il nuovo contenuto." endpoint="/api/admin/pages" searchable canDelete={false} defaults={{ published: true, body: "" }}
           fields={[
             { name: "title", label: "Titolo", required: true }, { name: "slug", label: "Indirizzo (slug)", required: true, hint: "Non modificare per le pagine di sistema" },
             { name: "subtitle", label: "Sottotitolo", nullable: true, full: true },

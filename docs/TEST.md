@@ -1,5 +1,39 @@
 # Esiti dei test – Dog's Planet
 
+## Correzioni richieste dal salone — 03/12/2026
+
+- TypeScript, build produzione e 141 test unitari superati.
+- `tests/catalog-save.integration.ts`: API reali con categoria e prestazioni
+  sintetiche; modifica descrizione, prezzo, varianti e durata; riordino atomico
+  con stessa sequenza su catalogo pubblico e prenotazioni; disattivazione e
+  input errati senza modifiche parziali. Cleanup e impronta catalogo verificati.
+- `tests/accounting.integration.ts`: passati i controlli di riconciliazione,
+  stock, bonifici, permessi ed export già presenti. Aggiunti e superati:
+  recupero di un incasso generico storico per numero movimento, associazione
+  esplicita alla pensione senza creare movimenti, rifiuto di doppia associazione,
+  riduzione del residuo, saldo e rimozione dai sospesi, rifiuto di sovraincasso,
+  due saldi concorrenti con un solo inserimento, storico comprensivo di pensione
+  pagata e appuntamenti confermati, compatibilità dello storico completati.
+  Eseguiti solo su fixture di sviluppo, ripulite senza alterare i record precedenti.
+- Le nuove informazioni facoltative di prenotazione sono validate dallo schema
+  server e composte in note leggibili: scala 1–10, richieste particolari e
+  parassiti. Nessuna creazione automatica di servizi, prezzi o nuovi consensi.
+- Schema effettivo verificato: 65 tabelle e 821 colonne; nessuna nuova tabella.
+  Migrazioni 0025–0026 editoriali per corto/stripping e archiviazione prudente
+  delle sole categorie obsolete rimaste vuote, senza cambiare ID, slug,
+  importi o durate. Verificato catalogo con 15 prestazioni uniche.
+- Controllate in anteprima le pagine pubbliche Listino su smartphone (390 px)
+  e Toelettatura su desktop (1440 px); nessun errore nella console di cattura.
+  Al primo accesso il banner cookie copre una parte della pagina: non è stato
+  disattivato né alterato per ottenere gli screenshot.
+- Non eseguiti in questa revisione: collaudo interattivo autenticato in browser,
+  un nuovo invio reale di prenotazione/email/push, operazioni Stripe/PayPal,
+  pubblicazione o modifiche al database di produzione. I controlli di incasso
+  e storico sono passati attraverso le API reali, non una simulazione di UI.
+- Nuovo testo Self-Service e valori verificati del contatore recensioni ancora
+  da fornire dal salone. Nessuna statistica Google inventata e nessun nuovo
+  servizio a pagamento abilitato. Guida operativa: [guida-rapida-fulvio.md](guida-rapida-fulvio.md).
+
 ## Terzo macro-blocco: catalogo, economia e privacy — 30/11/2026
 
 - Riuso verificato: categorie/prestazioni, regole per taglia e mantello,

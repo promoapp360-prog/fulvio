@@ -192,7 +192,66 @@ r.get("/payments", requirePerm("incassi"), requireNonOperator, h(async (req, res
   });
 }));
 
+const linkTargetSchema = z.object({
+  appointmentId: z.coerce.number().int().positive().optional(),
+  boardingId: z.coerce.number().int().positive().optional(),
+}).refine(value => Number(!!value.appointmentId) + Number(!!value.boardingId) === 1, "Scegli un solo appuntamento o soggiorno.");
+type PaymentTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function lockLinkTarget(tx: PaymentTx, target: z.infer<typeof linkTargetSchema>) {
+  if (target.appointmentId) {
+    await tx.execute(sql`select pg_advisory_xact_lock(777, ${target.appointmentId}::int)`);
+    const [a] = await tx.select().from(appointments).where(eq(appointments.id, target.appointmentId)).for("update");
+    if (!a) throw new HttpError(404, "Appuntamento non trovato.");
+    if (!["confermata", "completata", "attesa_pagamento"].includes(a.status)) throw new HttpError(409, "L’appuntamento non è incassabile in questo stato.");
+    return { customerId: a.customerId, remaining: (a.finalPriceCents ?? a.estimatedPriceCents ?? 0) - await paidTotal(a.id, tx) };
+  }
+  const [b] = (await tx.execute(sql`select customer_id, price_cents, status from boarding_requests where id=${target.boardingId} for update`)).rows as any[];
+  if (!b) throw new HttpError(404, "Soggiorno non trovato.");
+  if (!["confermata", "in_corso", "completata"].includes(b.status)) throw new HttpError(409, "Il soggiorno non è incassabile in questo stato.");
+  return { customerId: Number(b.customer_id), remaining: Number(b.price_cents ?? 0) - await paidAmountFor("boardingId", target.boardingId!, tx) };
+}
+
+/** Solo proposta di candidati: nessuna associazione automatica per nome o importo. */
+r.get("/unlinked-payments", requirePerm("pagamenti"), h(async (req, res) => {
+  const target = linkTargetSchema.parse(req.query);
+  const paymentId = z.coerce.number().int().positive().optional().parse(req.query.paymentId);
+  const rows = await db.transaction(async tx => {
+    const linked = await lockLinkTarget(tx, target);
+    return tx.select({ id: payments.id, amountCents: payments.amountCents, paidAt: payments.paidAt,
+      method: payments.method, reason: payments.reason, note: payments.note, customerId: payments.customerId })
+      .from(payments).where(and(
+        sql`${payments.appointmentId} is null and ${payments.orderId} is null and ${payments.boardingId} is null`,
+        eq(payments.status, "pagato"), sql`${payments.kind} <> 'rimborso'`,
+        sql`(${payments.customerId} = ${linked.customerId} or ${payments.customerId} is null)`,
+        sql`${payments.amountCents} <= ${linked.remaining}`,
+        paymentId ? eq(payments.id, paymentId) : undefined,
+      )).orderBy(desc(payments.paidAt), desc(payments.id)).limit(100);
+  });
+  res.json(rows);
+}));
+
+/** Riconcilia un incasso generico già ricevuto senza crearne un secondo. */
+r.post("/payments/:id/link", requirePerm("pagamenti"), h(async (req, res) => {
+  z.object({ confirmed: z.literal(true) }).parse(req.body);
+  const target = linkTargetSchema.parse(req.body), paymentId = id(req.params.id);
+  const updated = await db.transaction(async tx => {
+    const linked = await lockLinkTarget(tx, target);
+    const [payment] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for("update");
+    if (!payment) throw new HttpError(404, "Incasso non trovato.");
+    if (payment.appointmentId || payment.orderId || payment.boardingId || payment.status !== "pagato" || payment.kind === "rimborso") throw new HttpError(409, "Il movimento non è un incasso libero collegabile.");
+    if (payment.customerId != null && payment.customerId !== linked.customerId) throw new HttpError(409, "Il movimento appartiene a un altro cliente.");
+    if (payment.amountCents > linked.remaining) throw new HttpError(409, "Il movimento supera il residuo attuale. Aggiorna il sospeso.");
+    const [result] = await tx.update(payments).set({
+      appointmentId: target.appointmentId ?? null, boardingId: target.boardingId ?? null, customerId: linked.customerId,
+    }).where(eq(payments.id, paymentId)).returning();
+    return result;
+  });
+  await audit(req, "link_existing_payment", "payment", paymentId, target);
+  res.json(updated);
+}));
+
 const manualPayment = z.object({
+  enforceOutstanding: z.boolean().optional(),
   appointmentId: z.number().int().positive().nullable().optional(), orderId: z.number().int().positive().nullable().optional(),
   boardingId: z.number().int().positive().nullable().optional(), customerId: z.number().int().positive().nullable().optional(),
   kind: z.enum(["acconto", "saldo", "totale", "parziale", "rimborso"]),
@@ -201,6 +260,9 @@ const manualPayment = z.object({
 }).superRefine((data, ctx) => {
   if ([data.appointmentId, data.orderId, data.boardingId].filter(Boolean).length > 1) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Collega il pagamento a un solo appuntamento, ordine o soggiorno." });
+  }
+  if (data.enforceOutstanding && (![data.appointmentId, data.orderId, data.boardingId].some(Boolean) || data.kind === "rimborso")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Un incasso da sospeso deve essere collegato a una sola attività e non può essere un rimborso." });
   }
 });
 
@@ -212,23 +274,33 @@ r.post("/payments", requirePerm("pagamenti"), h(async (req, res) => {
   const p = await db.transaction(async (tx) => {
     let customerId = d.customerId ?? null;
     if (d.appointmentId) {
-      const [a] = await tx.select().from(appointments).where(eq(appointments.id, d.appointmentId));
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(777, ${d.appointmentId}::int)`);
+      const [a] = await tx.select().from(appointments).where(eq(appointments.id, d.appointmentId)).for("update");
       if (!a) throw new HttpError(404, "Appuntamento non trovato");
       customerId = a.customerId;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(777, ${d.appointmentId}::int)`);
+      if (d.enforceOutstanding && (d.kind === "rimborso" || !["confermata", "completata", "attesa_pagamento"].includes(a.status) || d.amountCents > (a.finalPriceCents ?? a.estimatedPriceCents ?? 0) - await paidTotal(a.id, tx))) throw new HttpError(409, "Il residuo dell’appuntamento è cambiato. Aggiorna i sospesi prima di incassare.");
       if (d.kind === "rimborso" && d.amountCents > (await paidTotal(a.id, tx))) throw new HttpError(400, "Il rimborso supera quanto incassato");
     }
     if (d.orderId) {
       const [o] = await tx.select().from(orders).where(eq(orders.id, d.orderId)).for("update");
       if (!o) throw new HttpError(404, "Ordine non trovato");
+      if (d.enforceOutstanding && (d.kind === "rimborso" || o.status === "annullato" || d.amountCents > o.totalCents - await paidAmountFor("orderId", o.id, tx))) throw new HttpError(409, "Il residuo dell’ordine è cambiato. Aggiorna i sospesi prima di incassare.");
       customerId = o.customerId;
       if (d.kind === "rimborso" && d.amountCents > await paidAmountFor("orderId", o.id, tx)) throw new HttpError(400, "Il rimborso supera quanto incassato.");
     }
     if (d.boardingId) {
-      const [boarding] = (await tx.execute(sql`select id, customer_id from boarding_requests where id = ${d.boardingId} for update`)).rows as any[];
+      const [boarding] = (await tx.execute(sql`select id, customer_id, price_cents, status from boarding_requests where id = ${d.boardingId} for update`)).rows as any[];
       if (!boarding) throw new HttpError(404, "Soggiorno non trovato.");
+      if (d.enforceOutstanding && (d.kind === "rimborso" || !["confermata", "in_corso", "completata"].includes(boarding.status) || d.amountCents > (boarding.price_cents ?? 0) - await paidAmountFor("boardingId", d.boardingId, tx))) throw new HttpError(409, "Il residuo della pensione è cambiato. Aggiorna i sospesi prima di incassare.");
       customerId = boarding.customer_id;
       if (d.kind === "rimborso" && d.amountCents > await paidAmountFor("boardingId", d.boardingId, tx)) throw new HttpError(400, "Il rimborso supera quanto incassato.");
+    }
+    if (d.enforceOutstanding && transferPending) {
+      const [pending] = await tx.select({ id: payments.id }).from(payments).where(and(
+        eq(payments.status, "in_attesa"), eq(payments.method, "bonifico"),
+        d.appointmentId ? eq(payments.appointmentId, d.appointmentId) : d.orderId ? eq(payments.orderId, d.orderId) : eq(payments.boardingId, d.boardingId!),
+      )).limit(1);
+      if (pending) throw new HttpError(409, "Esiste già un bonifico da verificare per questa attività. Verificalo nei movimenti prima di registrarne un altro.");
     }
     const [dup] = await tx.select({ id: payments.id }).from(payments).where(and(
       eq(payments.amountCents, d.amountCents), eq(payments.method, d.method), eq(payments.kind, d.kind),
@@ -241,7 +313,7 @@ r.post("/payments", requirePerm("pagamenti"), h(async (req, res) => {
     ));
     if (dup) throw new HttpError(409, "Pagamento identico appena registrato: possibile doppio inserimento");
     const paidAt = d.paidDate ? romeToDate(d.paidDate, "12:00") : new Date();
-    const { paidDate, ...rest } = d;
+    const { paidDate, enforceOutstanding: _enforceOutstanding, ...rest } = d;
     const [row] = await tx.insert(payments).values({ ...rest, customerId, status: transferPending ? "in_attesa" : "pagato", paidAt: transferPending ? null : paidAt, createdBy: req.user!.id }).returning();
     if (transferPending) return row;
     // rimborso: storno proporzionale dei punti fedeltà accreditati

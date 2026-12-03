@@ -9,7 +9,7 @@ import { useMe } from "@/lib/auth";
 import { usePublicSettings } from "@/lib/settings";
 import { addDaysISO, todayISO, fmtDay } from "@/lib/format";
 import { euro } from "@shared/constants";
-import { bookingServiceIds, customerDogSchema, isStripping } from "@shared/customer-booking";
+import { bookingServiceIds, customerDogSchema, isStripping, CARE_REQUESTS, appointmentCareNotes } from "@shared/customer-booking";
 import { useServices } from "./Pages";
 import BookingCalendar from "@/components/BookingCalendar";
 import PushPreferences from "@/components/PushPreferences";
@@ -18,9 +18,11 @@ type Draft = {
   dogId: number; serviceIds: number[]; date: string; time: string; shedding: string; knots: string;
   notes: string; alternativeAvailability: string; boarding: boolean; startDate: string; endDate: string; needs: string;
   requestKey: string; preferredOperatorId: number | null;
+  sheddingLevel: string; careRequests: string[]; parasites: string;
 };
 const fresh = (): Draft => ({ dogId: 0, serviceIds: [], date: "", time: "", shedding: "", knots: "", notes: "",
-  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID(), preferredOperatorId: null });
+  alternativeAvailability: "", boarding: false, startDate: "", endDate: "", needs: "", requestKey: crypto.randomUUID(), preferredOperatorId: null,
+  sheddingLevel: "", careRequests: [], parasites: "non_noto" });
 const title = "Richiedi la prenotazione online";
 const successText = "Richiesta inviata! L'appuntamento è confermato solo dopo la risposta del salone.";
 
@@ -58,8 +60,8 @@ function RegisteredBooking({ me }: { me: any }) {
   useEffect(() => { if (!d.dogId && dogs?.length === 1) update("dogId", dogs[0].id); }, [dogs, d.dogId]);
   const dog = dogs?.find(pet => pet.id === d.dogId);
   const dogComplete = !!dog && customerDogSchema.safeParse(dog).success;
-  const catalog = useMemo(() => (services || []).filter(service => service.active && service.bookable && service.visible && (!dog || !service.species || service.species === "entrambi" || service.species === dog.species))
-    .sort((a, b) => Number(isStripping(a)) - Number(isStripping(b))), [services, dog]);
+  const catalog = useMemo(() => (services || []).filter(service => service.active && service.bookable && service.visible && (!dog || !service.species || service.species === "entrambi" || service.species === dog.species)), [services, dog]);
+  const careNotes = appointmentCareNotes({ notes: d.notes, careRequests: d.careRequests, parasites: d.parasites, sheddingLevel: d.sheddingLevel ? Number(d.sheddingLevel) : null });
   const selected = catalog.filter(service => d.serviceIds.includes(service.id));
   const serviceKey = [...d.serviceIds].sort((a, b) => a - b).join(",");
   const availability = useQuery<{ slots: string[]; operatorsBySlot: Record<string, number[]>; operators: { id: number; name: string }[]; durationMin: number; estimatedPriceCents: number; serviceIds: number[] }>({
@@ -89,6 +91,7 @@ function RegisteredBooking({ me }: { me: any }) {
         dogId: d.dogId, serviceIds: d.serviceIds, date: d.date, time: d.time,
         preferredOperatorId: settings?.booking?.allowCustomerOperatorChoice ? d.preferredOperatorId : null,
         coatSheddingToday: d.shedding === "si", coatKnotsToday: d.knots === "si", notes: d.notes,
+        sheddingLevel: d.sheddingLevel ? Number(d.sheddingLevel) : null, careRequests: d.careRequests, parasites: d.parasites,
         alternativeAvailability: d.alternativeAvailability, requestKey: d.requestKey,
         ...(d.boarding ? { boarding: { startDate: d.startDate, endDate: d.endDate, needs: d.needs } } : {}),
       });
@@ -142,6 +145,13 @@ function RegisteredBooking({ me }: { me: any }) {
         <p className="text-sm text-slate-600">Queste informazioni riguardano questo appuntamento, non la scheda permanente.</p>
         <div className="grid gap-4 sm:grid-cols-2">{([["shedding", "È in muta?"], ["knots", "Ci sono nodi?"]] as const).map(([key, label]) => <Field key={key} label={label + " *"}><select required className="input min-h-12" value={d[key]} onChange={e => update(key, e.target.value)}><option value="">Seleziona…</option><option value="no">No</option><option value="si">Sì</option></select></Field>)}</div>
         {(d.knots === "si" || d.shedding === "si") && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La durata è da verificare: il salone potrà adeguarla prima di confermare.</p>}
+        <Field label="Quanto perde pelo ultimamente? (facoltativo)" hint="Da 1, pochissimo, a 10, moltissimo."><select className="input min-h-12" value={d.sheddingLevel} onChange={e => update("sheddingLevel", e.target.value)}><option value="">Non saprei / non indicato</option>{Array.from({ length: 10 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select></Field>
+        <fieldset className="space-y-2"><legend className="mb-2 font-bold">Richieste particolari (facoltative)</legend>
+          <p className="text-sm text-slate-600">Il salone valuterà fattibilità, prodotti, durata e supplementi prima della conferma. Non sono aggiunte automaticamente al prezzo.</p>
+          {CARE_REQUESTS.map(name => <label key={name} className="flex min-h-12 items-center gap-3 rounded-xl border p-3"><input type="checkbox" checked={d.careRequests.includes(name)} onChange={e => update("careRequests", e.target.checked ? [...d.careRequests, name] : d.careRequests.filter(value => value !== name))} />{name}</label>)}
+        </fieldset>
+        <Field label="Hai notato parassiti vivi sul corpo?"><select className="input min-h-12" value={d.parasites} onChange={e => update("parasites", e.target.value)}><option value="non_noto">Non so / non indicato</option><option value="no">No</option><option value="pulci_pidocchi">Sì, pulci o pidocchi</option><option value="zecche">Sì, zecche</option><option value="entrambi">Sì, entrambi</option></select></Field>
+        {!["non_noto", "no"].includes(d.parasites) && <p className="rounded-xl bg-amber-50 p-3 text-sm">Grazie per la segnalazione. Attendi le indicazioni del salone prima di presentarti.</p>}
         <Field label="Note per il salone"><textarea className="input min-h-24" maxLength={2000} value={d.notes} onChange={e => update("notes", e.target.value)} placeholder="Esigenze del giorno o un'eventuale preferenza per l'operatore…" /></Field>
         <Field label="Disponibilità alternative (facoltativo)"><textarea className="input" maxLength={500} value={d.alternativeAvailability} onChange={e => update("alternativeAvailability", e.target.value)} placeholder="Altri giorni o fasce orarie, se quello scelto non fosse più disponibile." /></Field>
         {d.boarding && <fieldset className="space-y-3 rounded-xl border p-4"><legend className="px-1 font-bold">Richiesta pensione casalinga</legend><p className="text-sm text-slate-600">Il soggiorno è una richiesta separata da approvare, non una disponibilità confermata.</p><div className="grid gap-3 sm:grid-cols-2"><Field label="Soggiorno dal *"><input required type="date" min={todayISO()} className="input min-h-12" value={d.startDate} onChange={e => update("startDate", e.target.value)} /></Field><Field label="Al *"><input required type="date" min={d.startDate || todayISO()} className="input min-h-12" value={d.endDate} onChange={e => update("endDate", e.target.value)} /></Field></div><Field label="Esigenze per il soggiorno"><textarea className="input" maxLength={2000} value={d.needs} onChange={e => update("needs", e.target.value)} /></Field></fieldset>}
@@ -155,7 +165,7 @@ function RegisteredBooking({ me }: { me: any }) {
           <div><dt className="text-slate-500">Durata indicativa</dt><dd>{availability.data?.durationMin} minuti{(d.knots === "si" || d.shedding === "si") && " · da verificare dal salone"}</dd></div>
           <div><dt className="text-slate-500">Prezzo indicativo</dt><dd>{(availability.data?.estimatedPriceCents || 0) > 0 ? `${euro(availability.data!.estimatedPriceCents)} · soggetto alla conferma del salone` : "Preventivo da definire con il salone"}{d.boarding && " (pensione esclusa)"}</dd></div>
           <div><dt className="text-slate-500">Informazioni del giorno</dt><dd>Muta: {d.shedding === "si" ? "sì" : "no"} · Nodi: {d.knots === "si" ? "sì" : "no"}</dd></div>
-          {d.notes && <div><dt className="text-slate-500">Note</dt><dd className="whitespace-pre-wrap break-words">{d.notes}</dd></div>}
+          {careNotes && <div><dt className="text-slate-500">Note e richieste particolari</dt><dd className="whitespace-pre-wrap break-words">{careNotes}</dd></div>}
           {d.alternativeAvailability && <div><dt className="text-slate-500">Alternative</dt><dd className="whitespace-pre-wrap break-words">{d.alternativeAvailability}</dd></div>}
           {d.boarding && <div><dt className="text-slate-500">Richiesta pensione</dt><dd>Dal {fmtDay(d.startDate)} al {fmtDay(d.endDate)} · da approvare</dd></div>}
         </dl>

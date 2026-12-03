@@ -47,16 +47,32 @@ export function registrationPhotoIndex(field: string, count: number) {
   if (!Number.isSafeInteger(index) || index < 0 || index >= count) throw new Error("La foto non corrisponde a una scheda animale");
   return index;
 }
+export const CARE_REQUESTS = ["Rimozione sottopelo e scrub muta", "Shampoo per dermatiti", "Rimozione nodi / feltri"] as const;
 export const appointmentRequestSchema = z.object({
   dogId: z.number().int().positive(), serviceIds: z.array(z.number().int().positive()).min(1).max(10),
   date: calendarDay, time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
   coatSheddingToday: z.boolean(), coatKnotsToday: z.boolean(),
+  sheddingLevel: z.number().int().min(1).max(10).nullable().optional(),
+  careRequests: z.array(z.enum(CARE_REQUESTS)).max(3).default([]),
+  parasites: z.enum(["non_noto", "no", "pulci_pidocchi", "zecche", "entrambi"]).default("non_noto"),
   preferredOperatorId: z.number().int().positive().nullable().optional(),
   notes: z.string().trim().max(2000).default(""), alternativeAvailability: z.string().trim().max(500).default(""),
   requestKey: z.string().uuid(),
   boarding: z.object({ startDate: calendarDay, endDate: calendarDay, needs: z.string().trim().max(2000).default("") })
     .refine(value => value.endDate >= value.startDate && value.startDate >= today(), "Controlla le date della pensione").optional(),
 });
+
+export function appointmentCareNotes(input: {
+  notes?: string; sheddingLevel?: number | null; careRequests?: readonly string[]; parasites?: string;
+}) {
+  const parasites: Record<string, string> = { no: "Nessun parassita osservato", pulci_pidocchi: "Pulci / pidocchi", zecche: "Zecche", entrambi: "Pulci / pidocchi e zecche" };
+  return [
+    input.notes?.trim(),
+    input.sheddingLevel != null ? `Perdita pelo riferita: ${input.sheddingLevel}/10` : "",
+    input.careRequests?.length ? `Richieste particolari da valutare: ${[...new Set(input.careRequests)].join("; ")}` : "",
+    input.parasites && parasites[input.parasites] ? `Parassiti: ${parasites[input.parasites]}` : "",
+  ].filter(Boolean).join("\n");
+}
 export type BookingService = { id: number; name: string; slug: string; active?: boolean; bookable?: boolean; visible?: boolean };
 export const isStripping = (service: BookingService) => /stripping/i.test(service.slug + " " + service.name);
 export const isNailTrim = (service: BookingService) => service.slug === "taglio-unghie";

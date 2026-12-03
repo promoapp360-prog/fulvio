@@ -5,6 +5,7 @@ import { PageTitle, Spinner, Empty, Modal, Field, MoneyInput, ErrorBox, Tabs, us
 import ResourceManager from "@/components/ResourceManager";
 import { WalkInCreator, MembershipClaims, CardExpiryRule } from "./LoyaltyMembership";
 import { CounterSale } from "./Shop";
+import CollectPayment, { type CollectionTarget } from "./CollectPayment";
 import { get, post } from "@/lib/api";
 import { usePublicSettings } from "@/lib/settings";
 import { useMe } from "@/lib/auth";
@@ -30,6 +31,7 @@ export function Payments() {
   const [tab, setTab] = useState("movimenti");
   const { data: out } = useQuery<any>({ queryKey: ["outstanding"], queryFn: () => get("/api/admin/outstanding"), enabled: tab === "dacassare" });
   const [adding, setAdding] = useState<any>(null);
+  const [collection, setCollection] = useState<CollectionTarget | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const qs = `from=${from}&to=${to}${method ? `&method=${method}` : ""}${channel ? `&channel=${channel}` : ""}${status ? `&status=${status}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
   useEffect(() => setPage(1), [qs]);
@@ -46,7 +48,7 @@ export function Payments() {
   const voidIt = async (id: number) => {
     const reason = prompt("Motivo dell'annullamento della registrazione:");
     if (!reason) return;
-    try { await post(`/api/admin/payments/${id}/void`, { reason }); qc.invalidateQueries({ queryKey: ["payments"] }); } catch (e: any) { toast(e.message, "err"); }
+    try { await post(`/api/admin/payments/${id}/void`, { reason }); qc.invalidateQueries(); } catch (e: any) { toast(e.message, "err"); }
   };
   const review = async (id: number, action: "confirm" | "reject") => {
     const note = prompt(action === "confirm" ? "Hai verificato l'accredito sul conto? Inserisci un riferimento o una nota di verifica:" : "Indica il motivo del rifiuto del bonifico:");
@@ -59,7 +61,7 @@ export function Payments() {
   };
   return (
     <div>
-      <PageTitle title="Pagamenti" subtitle="Contabilità gestionale: non sostituisce obblighi fiscali né fatturazione elettronica">
+      <PageTitle title="Incassi e sospesi" subtitle="Qui registri il denaro ricevuto dai clienti. Per costi e uscite usa Spese e prima nota.">
         <a className="btn-outline btn-sm" href={`/api/admin/payments?${qs}&format=xlsx`}><Download size={14} /> Excel</a>
         <a className="btn-outline btn-sm" href={`/api/admin/payments?${qs}&format=pdf`}><Download size={14} /> PDF</a>
         <button className="btn-outline btn-sm" onClick={() => setSelling(true)}><Plus size={14} /> Vendita prodotti e servizi</button>
@@ -79,10 +81,11 @@ export function Payments() {
       {tab === "dacassare" ? (!out ? <Spinner /> : (
         <div className="space-y-4">
           <div className="card"><p className="label">Totale ancora da incassare</p><p className="text-2xl font-extrabold text-brand-navy">{euro(out.totalCents)}</p></div>
-          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Riferimento</th><th>Cliente</th><th>Dettaglio</th><th>Importo</th><th>Pagato</th><th>Residuo</th></tr></thead>
-            <tbody>{out.appointments.map((a: any) => <tr key={"a" + a.id}><td>App. #{a.id} · {fmtDateTime(a.start_at)}</td><td>{a.customer}</td><td>{a.dog} – {a.service} ({a.status})</td><td>{euro(a.price)}</td><td>{euro(a.paid)}</td><td className="font-bold">{euro(a.price - a.paid)}</td></tr>)}
-              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td></tr>)}
-              {(out.boarding || []).map((b: any) => <tr key={"b" + b.id}><td>Pensione #{b.id}</td><td>{b.customer}</td><td>{b.dog} · {b.status}</td><td>{euro(b.price)}</td><td>{euro(b.paid)}</td><td className="font-bold">{euro(b.price - b.paid)}</td></tr>)}</tbody></table></div>
+          <p className="text-sm text-slate-600">Usa Incassa sulla riga corretta: il collegamento è automatico e il saldo chiude il sospeso. I bonifici devono prima essere verificati.</p>
+          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Riferimento</th><th>Cliente</th><th>Dettaglio</th><th>Importo</th><th>Pagato</th><th>Residuo</th><th>Azione</th></tr></thead>
+            <tbody>{out.appointments.map((a: any) => <tr key={"a" + a.id}><td>App. #{a.id} · {fmtDateTime(a.start_at)}</td><td>{a.customer}</td><td>{a.dog} – {a.service} ({a.status})</td><td>{euro(a.price)}</td><td>{euro(a.paid)}</td><td className="font-bold">{euro(a.price - a.paid)}</td><td><button className="btn-primary min-h-11" onClick={() => setCollection({ appointmentId: a.id, label: `App. #${a.id} · ${a.dog}`, remainingCents: a.price - a.paid })}>Incassa</button></td></tr>)}
+              {out.orders.map((o: any) => <tr key={"o" + o.id}><td>Ordine #{o.id} · {fmtDateTime(o.created_at)}</td><td>{o.customer}</td><td>{o.status}</td><td>{euro(o.price)}</td><td>{euro(o.paid)}</td><td className="font-bold">{euro(o.price - o.paid)}</td><td><button className="btn-primary min-h-11" onClick={() => setCollection({ orderId: o.id, label: `Ordine #${o.id}`, remainingCents: o.price - o.paid })}>Incassa</button></td></tr>)}
+              {(out.boarding || []).map((b: any) => <tr key={"b" + b.id}><td>Pensione #{b.id}</td><td>{b.customer}</td><td>{b.dog} · {b.status}</td><td>{euro(b.price)}</td><td>{euro(b.paid)}</td><td className="font-bold">{euro(b.price - b.paid)}</td><td><button className="btn-primary min-h-11" onClick={() => setCollection({ boardingId: b.id, label: `Pensione #${b.id} · ${b.dog}`, remainingCents: b.price - b.paid })}>Incassa</button></td></tr>)}</tbody></table></div>
         </div>
       )) : isLoading ? <Spinner /> : (
         <>
@@ -119,6 +122,7 @@ export function Payments() {
       <Modal open={!!adding} onClose={() => setAdding(null)} title="Registra incasso in negozio">
         {adding && (
           <form onSubmit={(e) => { e.preventDefault(); save(); }} className="space-y-3">
+            <p className="rounded-xl bg-amber-50 p-3 text-sm">Per saldare un appuntamento, ordine o pensione già presente, chiudi questo modulo e usa <b>Da incassare → Incassa</b>. Un movimento senza collegamento non chiude i sospesi e non viene attribuito a un animale.</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Tipo"><select className="input" value={adding.kind} onChange={(e) => setAdding({ ...adding, kind: e.target.value })}>{Object.entries(PAYMENT_KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
               <Field label="Metodo"><select className="input" value={adding.method} onChange={(e) => setAdding({ ...adding, method: e.target.value })}>{Object.entries(PAYMENT_METHODS).filter(([k]) => k !== "online").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
@@ -138,6 +142,7 @@ export function Payments() {
         )}
       </Modal>
       {selling && <CounterSale onClose={() => setSelling(false)} />}
+      {collection && <CollectPayment target={collection} onClose={() => setCollection(null)} />}
     </div>
   );
 }

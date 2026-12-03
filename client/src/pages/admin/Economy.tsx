@@ -356,7 +356,7 @@ export default function EconomyPage() {
   ), [expenseQuery.data, search, category, method, operatorId, supplierId]);
 
   return <div className="space-y-4">
-    <PageTitle title="Gestione economica" subtitle="Prima nota gestionale · non sostituisce la contabilità fiscale" />
+    <PageTitle title="Spese e prima nota" subtitle="Costi, acquisti e riepilogo gestionale. Per ricevere denaro dai clienti usa Incassi e sospesi." />
     <div className="card space-y-3">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Intervallo"><select className="input" value={range} onChange={(e) => setRangeValue(e.target.value as Range)}>{Object.entries(rangeLabels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>

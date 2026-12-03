@@ -35,6 +35,15 @@ export default function Dashboard() {
       <PageTitle title={`Buongiorno ${me?.firstName}!`} subtitle="Situazione di oggi">
         {me?.role === "operator" && <button className="btn-primary btn-sm" onClick={async () => { try { const r = await post("/api/admin/worklogs/clock"); toast(r.action === "entrata" ? `Entrata registrata alle ${r.log.clockIn}` : `Uscita registrata alle ${r.log.clockOut}`); } catch (e: any) { toast(e.message, "err"); } }}><Clock size={14} /> Timbra entrata/uscita</button>}
       </PageTitle>
+      {me?.role !== "operator" && <details className="mb-4 rounded-2xl border bg-white p-4">
+        <summary className="cursor-pointer font-bold">Guida rapida: da dove iniziare</summary>
+        <ul className="mt-3 space-y-3 text-sm">
+          {can(me ?? null, "richieste") && <li><Link className="font-bold underline" href="/admin/richieste">Richieste prenotazioni</Link>: leggi i dettagli e conferma o proponi una variazione. L’Agenda mostra gli impegni del giorno.</li>}
+          {can(me ?? null, "pagamenti") && <li><Link className="font-bold underline" href="/admin/pagamenti">Incassi e sospesi</Link>: apri Da incassare e premi Incassa sulla riga del cliente. Se hai già registrato il pagamento usa Già registrato: non devi incassarlo due volte.</li>}
+          {can(me ?? null, "clienti") && <li><Link className="font-bold underline" href="/admin/cani">Schede animali</Link>: apri Storico per appuntamenti, soggiorni e relativi incassi.</li>}
+          {can(me ?? null, "impostazioni") && <li><Link className="font-bold underline" href="/admin/servizi">Gestione prestazioni e listino</Link>: modifica nome, descrizione, prezzi e durata. Usa ↑ e ↓ per spostare una prestazione nella categoria; in Categorie cambi l’ordine dei gruppi.</li>}
+        </ul>
+      </details>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {tiles.map((t) => (
           <Link key={t.label} href={t.href} className={`card flex items-center gap-3 transition hover:-translate-y-0.5 ${t.hot ? "ring-2 ring-amber-400" : ""}`}>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Download, Pencil, Phone, MessageCircle, Mail, ArrowLeft, Dog, AlertTriangle } from "lucide-react";
@@ -268,14 +268,16 @@ export function DogsPage() {
   const { data: me } = useMe();
   const { data: dogs, isLoading } = useQuery<any[]>({ queryKey: ["dog-search", q], queryFn: () => get(`/api/admin/dogs?q=${encodeURIComponent(q)}`) });
   const [f, setF] = useState<Record<string, string>>({});
+  const [historyPage, setHistoryPage] = useState(1);
+  useEffect(() => setHistoryPage(1), [f]);
   const { data: svc } = useQuery<any[]>({ queryKey: ["admin-services"], queryFn: () => get("/api/admin/services").catch(() => []) });
   const { data: ops } = useQuery<any[]>({ queryKey: ["admin-operators"], queryFn: () => get("/api/admin/operators").catch(() => []) });
-  const qs = Object.entries(f).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+  const qs = Object.entries({ scope: "all", page: String(historyPage), ...f }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
   const { data: tr, isLoading: lt } = useQuery<any[]>({ queryKey: ["treatments", qs], queryFn: () => get(`/api/admin/treatments?${qs}`), enabled: tab === "storico" });
   return (
     <div>
-      <PageTitle title="Schede cani" subtitle="Anagrafiche dei cani e storico dei trattamenti" />
-      <Tabs value={tab} onChange={setTab} items={[{ value: "cani", label: "Cani" }, { value: "storico", label: "Storico trattamenti" }, ...(can(me ?? null, "impostazioni") ? [{ value: "campi", label: "Campi personalizzati" }] : [])]} />
+      <PageTitle title="Schede cani" subtitle="Anagrafiche, appuntamenti e soggiorni con incassi collegati" />
+      <Tabs value={tab} onChange={setTab} items={[{ value: "cani", label: "Cani" }, { value: "storico", label: "Storico completo" }, ...(can(me ?? null, "impostazioni") ? [{ value: "campi", label: "Campi personalizzati" }] : [])]} />
       {tab === "campi" && <DogFields />}
       {tab === "cani" && <>
         <div className="relative mb-3 max-w-md"><Search size={16} className="absolute left-3 top-2.5 text-slate-400" /><input className="input pl-9" placeholder="Nome o razza" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -287,6 +289,7 @@ export function DogsPage() {
         )}
       </>}
       {tab === "storico" && <>
+        <p className="mb-3 rounded-xl bg-brand-sky p-3 text-sm">Qui trovi appuntamenti, anche non ancora completati, e soggiorni in pensione. Gli importi incassati sono solo quelli collegati alla singola attività. Un incasso generico non identifica un animale e non viene attribuito automaticamente.</p>
         <div className="mb-3 flex flex-wrap gap-2">
           <input className="input w-48" placeholder="Cane, cliente o note" value={f.q || ""} onChange={(e) => setF({ ...f, q: e.target.value, dogId: "" })} />
           <select className="input w-48" value={f.serviceId || ""} onChange={(e) => setF({ ...f, serviceId: e.target.value })}><option value="">Tutti i servizi</option>{svc?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
@@ -297,11 +300,12 @@ export function DogsPage() {
           <a className="btn-outline btn-sm" href={`/api/admin/treatments?${qs}&format=xlsx`}><Download size={14} /> Excel</a>
           <a className="btn-outline btn-sm" href={`/api/admin/treatments?${qs}&format=pdf`}><Download size={14} /> PDF</a>
         </div>
-        {lt ? <Spinner /> : !tr?.length ? <Empty>Nessun trattamento trovato.</Empty> : (
-          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Data</th><th>Cane</th><th>Cliente</th><th>Servizio</th><th>Operatore</th><th>Durata</th><th>Prezzo</th><th>Pagamento</th><th>Note</th></tr></thead>
-            <tbody>{tr.map((t) => <tr key={t.id}><td className="whitespace-nowrap">{fmtDateTime(t.startAt)}</td><td>{t.dogName}</td><td>{t.customerName}</td><td>{t.serviceName}</td><td>{t.operatorName || "—"}</td><td>{t.durationMin}′</td>
+        {lt ? <Spinner /> : !tr?.length ? <Empty>Nessuna attività trovata.</Empty> : (
+          <div className="overflow-x-auto rounded-2xl border bg-white"><table className="table-dp"><thead><tr><th>Data</th><th>Cane</th><th>Cliente</th><th>Servizio</th><th>Stato</th><th>Operatore</th><th>Durata</th><th>Prezzo</th><th>Pagamento</th><th>Note</th></tr></thead>
+            <tbody>{tr.map((t) => <tr key={t.historyKey || t.id}><td className="whitespace-nowrap">{t.historyType === "Pensione" ? fmtDay(t.startAt.slice(0, 10)) : fmtDateTime(t.startAt)}</td><td>{t.dogName}</td><td>{t.customerName}</td><td>{t.serviceName}</td><td>{t.status?.replaceAll("_", " ")}</td><td>{t.operatorName || "—"}</td><td>{t.durationMin ? `${t.durationMin}′` : "—"}</td>
               <td>{euro(t.finalPriceCents ?? t.estimatedPriceCents)}</td><td>{euro(t.paidCents)}{t.payMethods && <span className="block text-xs text-slate-500">{t.payMethods}</span>}</td><td className="max-w-xs text-xs">{t.treatmentNotes || ""}</td></tr>)}</tbody></table></div>
         )}
+        <div className="mt-3 flex items-center gap-3"><button className="btn-outline min-h-11" disabled={historyPage <= 1 || lt} onClick={() => setHistoryPage(p => p - 1)}>Precedente</button><span>Pagina {historyPage}</span><button className="btn-outline min-h-11" disabled={lt || (tr?.length || 0) < 50} onClick={() => setHistoryPage(p => p + 1)}>Successiva</button></div>
       </>}
     </div>
   );

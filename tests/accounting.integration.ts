@@ -325,7 +325,36 @@ try {
   assert.equal((await getFinancialSummary({ from: "2000-06-01", to: "2000-06-01", paymentIds: [boundary.id], selfserviceIds: [] })).totalReceivedCents, 0);
   assert.equal((await call("admin/settings/payments", "PUT", { paypalEnabled: true })).status, 400);
   assert.equal((await call("admin/settings/payments", "PUT", { satispayEnabled: true })).status, 400);
+  const beforeLink = (await call("admin/outstanding")).data;
+  const previousStay = beforeLink.boarding.find((row: any) => row.id === boardingId);
+  const linkTarget = { boardingId, confirmed: true };
+  assert.equal((await call(`admin/payments/${boundary.id}/link`, "POST", { ...linkTarget, confirmed: false })).status, 400, "Collegamento solo dopo scelta esplicita");
+  const candidates = await call(`admin/unlinked-payments?boardingId=${boardingId}&paymentId=${boundary.id}`);
+  assert.equal(candidates.status, 200);
+  assert.ok(candidates.data.some((row: any) => row.id === boundary.id));
+  const beforeLinkCount = (await db.select().from(t.payments).where(eq(t.payments.customerId, userIds[1]))).length;
+  assert.equal((await call(`admin/payments/${boundary.id}/link`, "POST", linkTarget)).status, 200);
+  assert.equal((await db.select().from(t.payments).where(eq(t.payments.customerId, userIds[1]))).length, beforeLinkCount, "Collegamento senza duplicare il movimento economico");
+  assert.equal((await call(`admin/payments/${boundary.id}/link`, "POST", linkTarget)).status, 409, "Impossibile collegare due volte lo stesso movimento");
+  const outstandingAfterLink = (await call("admin/outstanding")).data;
+  const stayDue = outstandingAfterLink.boarding.find((row: any) => row.id === boardingId);
+  assert.ok(stayDue);
+  assert.equal(Number(stayDue.paid), Number(previousStay.paid) + 123);
+  const due = Number(stayDue.price) - Number(stayDue.paid);
+  const collect = { boardingId, kind: "saldo", method: "contanti", amountCents: due, enforceOutstanding: true };
+  assert.equal((await call("admin/payments", "POST", { ...collect, amountCents: due + 1 })).status, 409, "Nessun incasso sopra il residuo");
+  const concurrent = await Promise.all([call("admin/payments", "POST", collect), call("admin/payments", "POST", collect)]);
+  assert.deepEqual(concurrent.map(row => row.status).sort(), [201, 409], "Due clic concorrenti producono un solo saldo");
+  assert.ok(!(await call("admin/outstanding")).data.boarding.some((row: any) => row.id === boardingId), "Il saldo collegato chiude il sospeso");
+  const history = await call(`admin/treatments?dogId=${dogId}&scope=all`);
+  assert.equal(history.status, 200, JSON.stringify(history.data));
+  const stayInHistory = history.data.find((row: any) => row.historyKey === `boarding-${boardingId}`);
+  assert.equal(stayInHistory.paidCents, Number(stayDue.price));
+  assert.ok(history.data.some((row: any) => row.status === "confermata" && row.historyType === "Toelettatura"));
+  const completedHistory = await call(`admin/treatments?dogId=${dogId}`);
+  assert.ok(completedHistory.data.every((row: any) => row.status === "completata" && row.historyType !== "Pensione"), "Compatibilità dello storico trattamenti originale");
   console.log("PASS riconciliazione Dashboard/Pagamenti/Statistiche, acconti/saldi/rimborsi/self-service, vendita mista concorrente, stock atomico, bonifici manuali, permessi, contabile privata, ricerca e fuso Roma");
+  console.log("PASS Incassa pensione: riconciliazione movimento esistente senza duplicarlo, saldo collegato, controllo residuo, doppio clic concorrente; storico completo con incassi, soggiorni e appuntamenti");
 } finally {
   if (adminCookie) {
     const original = originalPaymentSetting?.value as any;

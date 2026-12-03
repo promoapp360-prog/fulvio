@@ -27,6 +27,7 @@ export default function Agenda() {
   const [view, setView] = useState<View>("giorno");
   const [day, setDay] = useState(todayISO());
   const [opFilter, setOpFilter] = useState<string>("");
+  const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
   const [slot, setSlot] = useState<{ date: string; time: string; operatorId: number | null } | null>(null);
   const [createKind, setCreateKind] = useState<"choose" | "appointment" | "selfservice" | "boarding" | "entry" | "sale" | null>(null);
@@ -40,13 +41,18 @@ export default function Agenda() {
   const toast = useToast();
   const step = view === "giorno" ? 1 : view === "settimana" ? 7 : 30;
   const move = (n: number) => setDay(view === "mese" ? (() => { const [y, m] = day.split("-").map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 10); })() : addDaysISO(day, n * step));
-  const visibleOps = (ops || []).filter((o) => (o.active || data?.some(a => a.operatorId === o.id || a.workSteps?.some((step: any) => step.operatorId === o.id))) && (!opFilter || String(o.id) === opFilter));
+  const visibleOps = (ops || []).filter((o) => (o.active || showArchived || String(o.id) === opFilter) && (!opFilter || String(o.id) === opFilter));
+  const archivedWithAppointments = (ops || []).filter(o => !o.active && data?.some(a => a.operatorId === o.id || a.workSteps?.some((s: any) => s.operatorId === o.id)));
 
   return (
     <div>
       <PageTitle title="Agenda" subtitle={view === "giorno" ? `${WEEKDAYS[weekdayISO(day)]} ${fmtDay(day)}` : `${fmtDay(r.from)} – ${fmtDay(r.to)}`}>
         {can(me ?? null, "agenda_edit") && <button className="btn-primary btn-sm" onClick={() => { setSlot({ date: day, time: "", operatorId: null }); setCreateKind("choose"); }}><Plus size={14} /> Nuovo elemento</button>}
       </PageTitle>
+      {(ops || []).some(o => !o.active) && <div className="mb-3 rounded-xl border bg-slate-50 p-3 text-sm">
+        <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />Mostra operatori archiviati nell’agenda</label>
+        {!showArchived && archivedWithAppointments.length > 0 && <p className="text-amber-800">Ci sono appuntamenti assegnati a {archivedWithAppointments.length} operatori archiviati nel periodo. Mostrali per consultarli o riassegnarli: non sono stati cancellati.</p>}
+      </div>}
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         <Tabs value={view} onChange={setView} items={[{ value: "giorno", label: "Giorno" }, { value: "settimana", label: "Settimana" }, { value: "mese", label: "Mese" }]} />
         <div className="mb-2 flex max-w-full flex-wrap items-center gap-1">

@@ -11,6 +11,7 @@ import { usePublicSettings } from "@/lib/settings";
 import { useMe } from "@/lib/auth";
 import { euro } from "@shared/constants";
 import BookingSteps, { QuietHours } from "@/components/BookingSteps";
+import { isStripping } from "@shared/customer-booking";
 
 export function useServices(catalog = false) {
   return useQuery<any[]>({
@@ -84,7 +85,7 @@ export function ServicesList({ compact = false }: { compact?: boolean }) {
       {cats.map((c) => (
         <div key={c}>
           <h2 className="mb-4 text-2xl font-extrabold">{c}</h2>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className={`grid gap-4 ${data!.filter(s => s.category === c).length + (!compact && c === "Trattamenti aggiuntivi" ? globalSupplements.length : 0) > 1 ? "md:grid-cols-2" : ""}`}>
             {data!.filter((s) => s.category === c).map((s) => (
               <article key={s.id} className="card">
                 <div className="flex min-w-0 flex-col items-start gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
@@ -92,6 +93,7 @@ export function ServicesList({ compact = false }: { compact?: boolean }) {
                   <span className="shrink-0 rounded-full bg-brand-sky px-3 py-1 text-sm font-bold text-brand-navy">{priceLabel(s, s.hourlyRateCents ?? hourlyRateCents)}</span>
                 </div>
                 {s.description && <p className="mt-2 text-sm text-slate-600">{s.description}</p>}
+                {isStripping(s) && <p className="mt-3 rounded-xl bg-brand-sky p-3 text-sm">Il bagno è obbligatorio e viene aggiunto alla richiesta in base al mantello. La tariffa qui indicata riguarda lo stripping; bagno e totale saranno confermati dal salone.</p>}
                 {!compact && tariffRows(s).length > 0 && (
                   <dl className="mt-3 divide-y divide-slate-100 text-sm">
                     {tariffRows(s).map((row: any) => (
@@ -125,8 +127,6 @@ export function ServicesList({ compact = false }: { compact?: boolean }) {
 export function ServiziPage() {
   return (
     <CmsPage slug="servizi" mascot="toelettatura" fallbackTitle="Servizi e listino">
-      <h2 className="mt-6 text-2xl font-bold">La tua richiesta, in 3 passi</h2>
-      <BookingSteps />
       <div className="mt-8"><ServicesList /></div>
       <p className="mt-8 rounded-2xl bg-brand-sky p-4 text-sm text-brand-navy">I prezzi sono indicativi: possono variare in base a taglia, condizioni del pelo, presenza di nodi e trattamenti aggiuntivi. <strong>Il prezzo definitivo è confermato da Dog's Planet.</strong></p>
       <div className="mt-8 text-center"><BookingButton size="lg" /></div>
@@ -140,8 +140,11 @@ export function ToelettaturaPage() {
       <h2 className="mt-6 text-2xl font-bold">La tua richiesta, in 3 passi</h2>
       <BookingSteps />
       <div className="my-8"><BookingButton size="lg" /></div>
-      <h2 className="mb-4 mt-12 text-2xl font-extrabold">Servizi</h2>
-      <ServicesList compact />
+      <div className="card mt-8">
+        <h2 className="text-xl font-bold">Trattamenti e prezzi</h2>
+        <p className="my-3">Consulta il listino aggiornato dal salone, con prestazioni e varianti per taglia.</p>
+        <Link href="/servizi" className="btn-outline min-h-11">Consulta il listino</Link>
+      </div>
     </CmsPage>
   );
 }

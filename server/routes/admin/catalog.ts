@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { asc, eq, and } from "drizzle-orm";
+import { asc, eq, and, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { services, serviceVariants, serviceSupplements, servicePricingRules, serviceCategories, operators, operatorServices, operatorShifts, operatorAbsences, resources, users } from "../../../shared/schema";
 import { requirePerm } from "../../auth";
@@ -159,6 +159,24 @@ r.patch("/services/:id", requirePerm("impostazioni"), h(async (req, res) => {
   });
   await audit(req, "update", "service", sid, req.body);
   res.json(s);
+}));
+
+r.post("/services/:id/move", requirePerm("impostazioni"), h(async (req, res) => {
+  const serviceId = id(req.params.id);
+  const { direction } = z.object({ direction: z.enum(["up", "down"]) }).parse(req.body);
+  await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(9451, 1)`);
+    const [current] = await tx.select().from(services).where(eq(services.id, serviceId));
+    if (!current) throw new HttpError(404, "Prestazione non trovata.");
+    const ordered = await tx.select().from(services).where(eq(services.category, current.category))
+      .orderBy(asc(services.sortOrder), asc(services.id)).for("update");
+    const index = ordered.findIndex(row => row.id === serviceId), next = index + (direction === "up" ? -1 : 1);
+    if (next < 0 || next >= ordered.length) return;
+    [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
+    for (const [sortOrder, row] of ordered.entries()) await tx.update(services).set({ sortOrder }).where(eq(services.id, row.id));
+  });
+  await audit(req, "reorder", "service", serviceId, { direction });
+  res.json({ ok: true });
 }));
 
 r.delete("/services/:id", requirePerm("impostazioni"), h(async (req, res) => {

@@ -9,6 +9,7 @@ import { euro, ORDER_STATUS, BOARDING_STATUS, SIZE_LABELS, PAYMENT_METHODS } fro
 import { boardingSettlement } from "@shared/boarding-settlement";
 import { UploadButton } from "./Content";
 import { useMe } from "@/lib/auth";
+import CollectPayment from "./CollectPayment";
 
 export function Products() {
   const { data: me } = useMe();
@@ -234,6 +235,7 @@ export function Boarding() {
   const [edit, setEdit] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
   const [finishTarget, setFinishTarget] = useState<any>(null);
+  const [collectTarget, setCollectTarget] = useState<any>(null);
   const act = async (action: string) => {
     setErr(null);
     try {
@@ -259,11 +261,12 @@ export function Boarding() {
           <tbody>{data.map((b) => <tr key={b.id}><td className="font-bold">{fmtDay(b.startDate)} → {fmtDay(b.endDate)}</td><td className="text-xs">Pianificati: {b.plannedCheckInAt ? fmtDateTime(b.plannedCheckInAt) : "—"}<br />{b.plannedCheckOutAt ? fmtDateTime(b.plannedCheckOutAt) : "—"}<br />Effettivi: {b.actualCheckInAt ? fmtDateTime(b.actualCheckInAt) : "—"} → {b.actualCheckOutAt ? fmtDateTime(b.actualCheckOutAt) : "—"}</td><td>{b.dogName} ({SIZE_LABELS[b.dogSize]})</td><td>{b.customer}<br /><span className="text-xs">{b.phone}</span></td><td>{euro(b.priceCents)}</td><td>{BOARDING_STATUS[b.status]}</td>
             <td><button className="btn-outline btn-sm" onClick={() => { setErr(null); setEdit({ ...b, message: "", plannedCheckInDate: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).day : "", plannedCheckInTime: b.plannedCheckInAt ? romeParts(b.plannedCheckInAt).time : "", plannedCheckOutDate: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).day : "", plannedCheckOutTime: b.plannedCheckOutAt ? romeParts(b.plannedCheckOutAt).time : "", feedingNotes: b.feedingNotes || "" }); }}>Gestisci</button></td></tr>)}</tbody></table></div>
       )}
-      <Modal open={!!edit && !finishTarget} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
+      <Modal open={!!edit && !finishTarget && !collectTarget} onClose={() => setEdit(null)} title={`Pensione – ${edit?.dogName ?? ""}`} wide>
         {edit && <div className="space-y-3">
           <p className="text-sm"><b>{fmtDay(edit.startDate)} → {fmtDay(edit.endDate)}</b> · {BOARDING_STATUS[edit.status]} · ricevuta il {fmtDate(edit.createdAt)}</p>
           <p className="text-xs text-slate-600">Durata calendario: {Math.max(1, Math.floor((Date.parse(`${edit.endDate}T12:00:00Z`) - Date.parse(`${edit.startDate}T12:00:00Z`)) / 86_400_000) + 1)} giorni · Ingresso pianificato: {edit.plannedCheckInAt ? fmtDateTime(edit.plannedCheckInAt) : "da definire"} · uscita: {edit.plannedCheckOutAt ? fmtDateTime(edit.plannedCheckOutAt) : "da definire"}{edit.actualCheckInAt ? ` · ingresso effettivo ${fmtDateTime(edit.actualCheckInAt)}` : ""}{edit.actualCheckOutAt ? ` · uscita effettiva ${fmtDateTime(edit.actualCheckOutAt)}` : ""}</p>
           <p className="rounded-xl bg-slate-50 p-3 text-sm">Incassato: <b>{euro(edit.paidCents || 0)}</b> · Residuo: <b>{euro(edit.outstandingCents || 0)}</b></p>
+          {["confermata", "in_corso", "completata"].includes(edit.status) && edit.outstandingCents > 0 && <button className="btn-primary min-h-11" onClick={() => setCollectTarget(edit)}>Incassa acconto o saldo</button>}
           {edit.needs && <p className="rounded-xl bg-brand-sky p-3 text-sm"><b>Esigenze:</b> {edit.needs}</p>}
           {edit.customerNotes && <p className="rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-line"><b>Note cliente:</b> {edit.customerNotes}</p>}
           {edit.feedingNotes && <p className="rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-line"><b>Alimentazione e istruzioni:</b> {edit.feedingNotes}</p>}
@@ -302,6 +305,7 @@ export function Boarding() {
         setFinishTarget(null); setEdit(null); qc.invalidateQueries({ queryKey: ["admin-boarding"] }); qc.invalidateQueries({ queryKey: ["dashboard"] });
         qc.invalidateQueries({ queryKey: ["agenda-boarding"] }); qc.invalidateQueries({ queryKey: ["payments"] }); qc.invalidateQueries({ queryKey: ["stats"] });
       }} />}
+      {collectTarget && <CollectPayment target={{ boardingId: collectTarget.id, label: `Pensione #${collectTarget.id} · ${collectTarget.dogName}`, remainingCents: collectTarget.outstandingCents }} onClose={() => setCollectTarget(null)} onDone={() => setEdit(null)} />}
     </div>
   );
 }

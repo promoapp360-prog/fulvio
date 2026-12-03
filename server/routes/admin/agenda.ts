@@ -469,9 +469,10 @@ r.get("/treatments", requirePerm("clienti", "agenda_view"), h(async (req, res) =
   const q = z.object({
     dogId: z.coerce.number().int().optional(), customerId: z.coerce.number().int().optional(), serviceId: z.coerce.number().int().optional(),
     operatorId: z.coerce.number().int().optional(), from: zDay.optional(), to: zDay.optional(), q: z.string().max(80).optional(),
+    scope: z.enum(["completed", "all"]).default("completed"),
     page: z.coerce.number().int().min(1).default(1), format: z.enum(["xlsx", "pdf"]).optional(),
   }).parse(req.query);
-  const conds: any[] = [eq(appointments.status, "completata")];
+  const conds: any[] = q.scope === "all" ? [] : [eq(appointments.status, "completata")];
   if (q.dogId) conds.push(eq(appointments.dogId, q.dogId));
   if (q.customerId) conds.push(eq(appointments.customerId, q.customerId));
   if (q.serviceId) conds.push(eq(appointments.serviceId, q.serviceId));
@@ -479,17 +480,39 @@ r.get("/treatments", requirePerm("clienti", "agenda_view"), h(async (req, res) =
   if (q.from) conds.push(gte(appointments.startAt, romeToDate(q.from, "00:00")));
   if (q.to) conds.push(lt(appointments.startAt, romeToDate(addDays(q.to, 1), "00:00")));
   if (q.q) conds.push(sql`(${dogs.name} ilike ${"%" + q.q + "%"} or ${users.lastName} ilike ${"%" + q.q + "%"} or ${appointments.treatmentNotes} ilike ${"%" + q.q + "%"})`);
-  const rows = await db.select({
+  let rows: any[] = await db.select({
     ...baseSelect, treatmentNotes: appointments.treatmentNotes,
     paidCents: sql<number>`(select coalesce(sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end),0) from payments p where p.appointment_id = ${appointments.id} and p.status='pagato')::int`,
     payMethods: sql<string>`(select string_agg(distinct p.method, ', ') from payments p where p.appointment_id = ${appointments.id} and p.status='pagato')`,
   }).from(appointments).innerJoin(services, eq(services.id, appointments.serviceId)).innerJoin(dogs, eq(dogs.id, appointments.dogId))
     .innerJoin(users, eq(users.id, appointments.customerId)).leftJoin(operators, eq(operators.id, appointments.operatorId))
-    .where(and(...conds)).orderBy(desc(appointments.startAt)).limit(q.format ? 5000 : 50).offset(q.format ? 0 : (q.page - 1) * 50);
+    .where(and(...conds)).orderBy(desc(appointments.startAt)).limit(q.format ? 5000 : q.scope === "all" ? q.page * 50 : 50).offset(q.format || q.scope === "all" ? 0 : (q.page - 1) * 50);
+  rows = rows.map(row => ({ ...row, historyKey: `appointment-${row.id}`, historyType: "Toelettatura" }));
+  if (q.scope === "all") {
+    // Un soggiorno è collegato al cane, un movimento generico del proprietario no.
+    const stays = q.serviceId || q.operatorId || !hasPerm(req.user, "pensione") ? [] : (await db.execute(sql`
+      select b.id, b.start_date::text as "startAt", b.status, 'Pensione casalinga' as "serviceName",
+        d.name as "dogName", u.first_name || ' ' || u.last_name as "customerName",
+        b.price_cents as "finalPriceCents", b.admin_notes as "treatmentNotes",
+        coalesce((select sum(case when p.kind='rimborso' then -p.amount_cents else p.amount_cents end)
+          from payments p where p.boarding_id=b.id and p.status='pagato'),0)::int as "paidCents"
+      from boarding_requests b join dogs d on d.id=b.dog_id join users u on u.id=b.customer_id
+      where (${q.dogId ?? null}::int is null or b.dog_id=${q.dogId ?? null})
+        and (${q.customerId ?? null}::int is null or b.customer_id=${q.customerId ?? null})
+        and (${q.from ?? null}::date is null or b.end_date>=${q.from ?? null}::date)
+        and (${q.to ?? null}::date is null or b.start_date<=${q.to ?? null}::date)
+        and (${q.q || null}::text is null or concat_ws(' ',d.name,u.first_name,u.last_name,b.admin_notes) ilike ${"%" + (q.q || "") + "%"})
+      order by b.start_date desc limit ${q.format ? 5000 : q.page * 50}
+    `)).rows;
+    rows = [...rows, ...stays.map((row: any) => ({ ...row, historyKey: `boarding-${row.id}`, historyType: "Pensione" }))]
+      .sort((a, b) => new Date(b.startAt).getTime() - new Date(a.startAt).getTime())
+      .slice(q.format ? 0 : (q.page - 1) * 50, q.format ? 5000 : q.page * 50);
+  }
   if (q.format) {
     const { sendXlsx, sendPdf } = await import("../../services/exporter");
     const sheet = { name: "Storico trattamenti", columns: [
       { key: "data", label: "Data", width: 14 }, { key: "dogName", label: "Cane", width: 12 }, { key: "customerName", label: "Cliente", width: 16 }, { key: "serviceName", label: "Servizio", width: 18 },
+      { key: "historyType", label: "Tipo", width: 12 }, { key: "status", label: "Stato", width: 14 },
       { key: "operatorName", label: "Operatore", width: 11 }, { key: "durationMin", label: "Min", width: 6 }, { key: "finalPriceCents", label: "Prezzo", money: true, width: 9 },
       { key: "paidCents", label: "Pagato", money: true, width: 9 }, { key: "treatmentNotes", label: "Note", width: 24 }], rows: rows.map((r) => ({ ...r, data: fmtRome(r.startAt) })) };
     return q.format === "xlsx" ? sendXlsx(res, "storico-trattamenti", [sheet as any]) : sendPdf(res, "storico-trattamenti", "Storico trattamenti", `Estratto del ${new Date().toLocaleDateString("it-IT")}`, [sheet as any]);

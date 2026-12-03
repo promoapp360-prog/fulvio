@@ -15,7 +15,7 @@ import { HttpError } from "../util";
 import { recordConsent } from "./consents";
 import type { Request } from "express";
 import type { z } from "zod";
-import { appointmentRequestSchema, bookingServiceIds, customerDogSchema } from "../../shared/customer-booking";
+import { appointmentRequestSchema, appointmentCareNotes, bookingServiceIds, customerDogSchema } from "../../shared/customer-booking";
 import { notifyAppointmentConfirmed } from "./appointment-mail";
 import { paidAmountFor } from "./accounting";
 import { assignSequentialOperators, sequenceWorkSteps } from "../../shared/agenda-workflow";
@@ -169,8 +169,8 @@ export async function createRequest(customerId: number, input: z.infer<typeof ap
       customerId, dogId: dog.id, serviceId: qt.serviceIds[0], requestedServiceIds: qt.serviceIds, operatorId: null,
       reservedOperatorId: input.preferredOperatorId ?? null, startAt: start, endAt, durationMin: qt.durationMin,
       coatKnotsToday: input.coatKnotsToday, coatSheddingToday: input.coatSheddingToday,
-      durationNeedsReview: input.coatKnotsToday || input.coatSheddingToday,
-      status: "richiesta", customerNotes: input.notes || null, alternativeAvailability: input.alternativeAvailability || null,
+      durationNeedsReview: input.coatKnotsToday || input.coatSheddingToday || !!input.careRequests?.length || (input.sheddingLevel ?? 0) >= 7 || !["non_noto", "no", undefined].includes(input.parasites),
+      status: "richiesta", customerNotes: appointmentCareNotes(input) || null, alternativeAvailability: input.alternativeAvailability || null,
       estimatedPriceCents: qt.estimatedPriceCents, privacyAcknowledgedAt: receipt?.createdAt ?? cust.consentDate, privacyVersion: receipt?.policyVersion ?? null,
       servicePriceSnapshot: qt.servicePriceSnapshot,
       privacyAcknowledgementProof: "presa_visione_gia_registrata_alla_registrazione", requestKey: input.requestKey,

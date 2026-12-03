@@ -86,6 +86,16 @@ try {
       assert.equal(invalid.status, 400, JSON.stringify(invalid));
       assert.equal(JSON.stringify(await full()), stable, "Nessuna modifica parziale su input non valido");
     }
+    const second = await call("admin/services", "POST", { ...base, name: `${base.name} secondo`, sortOrder: 100 });
+    if (second.data.id) ids.push(second.data.id);
+    assert.equal(second.status, 201);
+    assert.equal((await call(`admin/services/${second.data.id}/move`, "POST", { direction: "up" })).status, 200);
+    for (const path of ["public/services", "public/services?view=catalog"]) {
+      const ordered = (await call(path)).data.filter((s: any) => ids.includes(s.id));
+      assert.deepEqual(ordered.map((s: any) => s.id), [second.data.id, sid], "Ordine condiviso fra listino e prenotazioni");
+    }
+    assert.equal((await full()).priceCents, 1250, "Riordino senza alterare prezzi");
+    assert.equal((await call(`admin/services/${sid}/move`, "POST", { direction: "sideways" })).status, 400);
     await call(`admin/services/${sid}`, "PATCH", { bookable: false });
     assert.equal((await call("public/services")).data.find((s: any) => s.id === sid).bookable, false);
     await call(`admin/services/${sid}`, "DELETE");

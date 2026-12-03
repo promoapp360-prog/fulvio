@@ -40,15 +40,15 @@ const OPERATORS = [
 ];
 
 const REFERENCE_CATEGORIES = [
-  "Bagno pelo raso", "Bagno pelo medio", "Bagno pelo lungo", "Stripping senza bagno",
+  "Bagno pelo corto", "Bagno pelo medio", "Bagno pelo lungo", "Stripping naturale",
   "Bagno e tosatura con rifinitura a forbice", "Bagno e taglio interamente a forbice",
   "Toelettatura gatti", "Trattamenti aggiuntivi",
 ];
 const REFERENCE_CATALOG: any[] = [
-  { slug: "fnt-2025-bagno-pelo-raso", name: "Bagno cani — pelo raso", category: "Bagno pelo raso", species: "cane", type: "da", rules: [["piccola",2500],["media",3500],["grande",5000],["gigante",6000]] },
+  { slug: "fnt-2025-bagno-pelo-raso", name: "Bagno cani — pelo corto", category: "Bagno pelo corto", species: "cane", type: "da", rules: [["piccola",2500],["media",3500],["grande",5000],["gigante",6000]] },
   { slug: "fnt-2025-bagno-pelo-medio", name: "Bagno cani — pelo medio", category: "Bagno pelo medio", species: "cane", type: "da", rules: [["piccola",3500],["media",5000],["grande",6000],["gigante",7000]] },
   { slug: "fnt-2025-bagno-pelo-lungo", name: "Bagno cani — pelo lungo", category: "Bagno pelo lungo", species: "cane", type: "da", rules: [["piccola",4000],["media",6000],["grande",8000],["gigante",10000]] },
-  { slug: "fnt-2025-stripping", name: "Stripping senza bagno", category: "Stripping senza bagno", species: "cane", type: "da", rules: [["mini",6000],["piccola",7500],["media",9000],["grande",13000],["gigante",15000]] },
+  { slug: "fnt-2025-stripping", name: "Stripping naturale", category: "Stripping naturale", species: "cane", type: "da", rules: [["mini",6000],["piccola",7500],["media",9000],["grande",13000],["gigante",15000]] },
   { slug: "fnt-2025-bagno-tosatura-forbice", name: "Bagno e tosatura con rifinitura a forbice", category: "Bagno e tosatura con rifinitura a forbice", species: "cane", type: "da", rules: [["piccola",5500],["media",7000],["grande",9000],["gigante",12000]] },
   { slug: "fnt-2025-bagno-taglio-forbice", name: "Bagno e taglio interamente a forbice", category: "Bagno e taglio interamente a forbice", species: "cane", type: "da", rules: [["piccola",7000],["media",10000],["grande",13000],["gigante",16000]] },
   { slug: "fnt-2025-gatto-bagno", name: "Bagno gatto", category: "Toelettatura gatti", species: "gatto", type: "da", price: 5500 },

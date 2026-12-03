@@ -1,5 +1,8 @@
 # Dog's Planet – note per Replit
 
+Guida alle operazioni quotidiane del salone: `docs/guida-rapida-fulvio.md`.
+Esiti e limiti delle verifiche aggiornati in `docs/TEST.md`.
+
 Progetto PromoApp: sito pubblico + PWA + area clienti + gestionale completo per Dog's Planet (Cernusco sul Naviglio).
 
 - Avvio sviluppo: pulsante **Run** (esegue `npm install && npm run dev`, porta 5000).

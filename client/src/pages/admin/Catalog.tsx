@@ -42,6 +42,16 @@ export function Services() {
     catch (e) { setErr(e); }
   };
   const cats = Array.from(new Set([...(categories || []).map((c) => c.name), ...(data || []).map((s) => s.category)]));
+  const [moving, setMoving] = useState<number | null>(null);
+  const moveService = async (serviceId: number, direction: "up" | "down") => {
+    setMoving(serviceId);
+    try {
+      await post(`/api/admin/services/${serviceId}/move`, { direction });
+      await qc.invalidateQueries();
+      toast("Ordine aggiornato anche sul sito e nelle prenotazioni");
+    } catch (e: any) { toast(e.message, "err"); }
+    finally { setMoving(null); }
+  };
   const knownCategoryNames = new Set((categories || []).map((c) => c.name));
   const selectableCats = Array.from(new Set([
     ...(categories || []).filter((c) => c.active).map((c) => c.name),
@@ -54,6 +64,15 @@ export function Services() {
       <PageTitle title="Gestione prestazioni e listino" subtitle="Catalogo condiviso con il sito e le richieste online">
         {tab === "servizi" && <button className="btn-primary btn-sm" onClick={() => open({})}><Plus size={14} /> Nuovo servizio</button>}
       </PageTitle>
+      <details className="mb-4 rounded-xl bg-brand-sky p-4">
+        <summary className="cursor-pointer font-bold">Come modificare il listino e l’ordine sul sito</summary>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm">
+          <li>In <b>Categorie</b> modifica il nome del gruppo e il numero Ordine: i numeri più piccoli compaiono prima.</li>
+          <li>In <b>Prestazioni → Modifica</b> cambi nome, descrizione, prezzo, durata e ordine della prestazione nel gruppo. Puoi aggiungere nuove prestazioni con Nuovo servizio.</li>
+          <li>Le varianti permettono prezzi e durate diversi per taglia. I supplementi si gestiscono nella scheda dedicata.</li>
+          <li>Attivo e Visibile controllano la pubblicazione; Prenotabile online controlla la selezione nel modulo cliente. Il catalogo è unico: non serve aggiornare un secondo listino.</li>
+        </ol>
+      </details>
       <Tabs value={tab} onChange={setTab} items={[{ value: "servizi", label: "Prestazioni" }, { value: "categorie", label: "Categorie" }, { value: "supplementi", label: "Supplementi" }, { value: "tariffe", label: "Tariffe" }]} />
       {tab === "categorie" ? (
         <ResourceManager title="Categorie prestazioni" subtitle="Gestione interna del catalogo; archiviare una categoria non elimina le richieste già ricevute." endpoint="/api/admin/service-categories" deletePrompt="Archiviare la categoria? I servizi e le richieste già ricevute resteranno consultabili."
@@ -96,7 +115,9 @@ export function Services() {
                   <td>{s.durationMin} min</td>
                   <td className="text-xs">{ops?.filter((o) => s.operatorIds.includes(o.id)).map((o) => o.name).join(", ") || <span className="text-red-600">nessuno</span>}</td>
                   <td className="text-xs">{s.active ? "Attivo" : "Archiviato"} · {s.visible ? "visibile" : "nascosto"} · {s.bookable ? "prenotabile" : "non prenotabile"} · {s.species}</td>
-                  <td className="whitespace-nowrap"><button className="btn-ghost btn-sm" aria-label={`Modifica ${s.name}`} onClick={() => open(s)}><Pencil size={14} /></button>
+                  <td className="whitespace-nowrap"><button className="btn-ghost min-h-11" aria-label={`Modifica ${s.name}`} onClick={() => open(s)}><Pencil size={14} /> Modifica</button>
+                    <button className="btn-ghost min-h-11" disabled={moving !== null} aria-label={`Sposta su ${s.name}`} onClick={() => void moveService(s.id, "up")}>↑</button>
+                    <button className="btn-ghost min-h-11" disabled={moving !== null} aria-label={`Sposta giù ${s.name}`} onClick={() => void moveService(s.id, "down")}>↓</button>
                     <button className="btn-ghost btn-sm" aria-label={`Duplica ${s.name}`} onClick={() => open({ ...s, id: undefined, slug: undefined, name: `${s.name} (copia)`, active: false, visible: false, bookable: false })}><Copy size={14} /></button>
                     {s.active&&<button className="btn-ghost btn-sm text-red-600" aria-label={`Archivia ${s.name}`} onClick={async () => { if (confirm("Archiviare il servizio? I dati delle richieste già ricevute resteranno consultabili.")) { await del(`/api/admin/services/${s.id}`); qc.invalidateQueries({ queryKey: ["admin-services"] }); qc.invalidateQueries({ queryKey: ["public-services"] }); } }}><Trash2 size={14} /></button>}</td>
                 </tr>
@@ -199,6 +220,18 @@ export function Operators() {
   const { data: staff } = useQuery<any>({ queryKey: ["staff-users"], queryFn: () => get("/api/admin/users").catch(() => ({ rows: [] })) });
   const [edit, setEdit] = useState<any>(null);
   const [err, setErr] = useState<unknown>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [changingId, setChangingId] = useState<number | null>(null);
+  const toggleActive = async (o: any) => {
+    if (o.active && !confirm(`Archiviare ${o.name}? Non sarà più selezionabile per nuovi appuntamenti. Storico e appuntamenti esistenti saranno conservati.`)) return;
+    setChangingId(o.id);
+    try {
+      await patch(`/api/admin/operators/${o.id}`, { active: !o.active });
+      await qc.invalidateQueries();
+      toast(o.active ? "Operatore archiviato" : "Operatore riattivato");
+    } catch (e: any) { toast(e.message, "err"); }
+    finally { setChangingId(null); }
+  };
 
   const open = (o: any) => { setErr(null); setEdit({ name: "", color: "#2E8DE6", bio: "", hourlyRateCents: 1000, vatNumber: "", bookableOnline: true, active: true, sortOrder: 0, userId: null, serviceIds: [], shifts: [], ...o }); };
   const save = async () => {
@@ -217,9 +250,13 @@ export function Operators() {
       <PageTitle title="Operatori" subtitle="Collaboratori, competenze e turni settimanali">
         <button className="btn-primary btn-sm" onClick={() => open({})}><Plus size={14} /> Nuovo operatore</button>
       </PageTitle>
+      <div className="mb-4 space-y-2">
+        <p className="text-sm text-slate-600">Archivia chi non lavora più nel salone: non viene cancellato lo storico. Puoi riattivarlo in qualsiasi momento.</p>
+        <Check checked={showArchived} onChange={setShowArchived} label="Mostra anche operatori archiviati" />
+      </div>
       {isLoading ? <Spinner /> : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {ops?.map((o) => (
+          {ops?.filter(o => showArchived || o.active).map((o) => (
             <div key={o.id} className={`card ${!o.active ? "opacity-60" : ""}`}>
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-full font-bold text-white" style={{ background: o.color }}>{o.name[0]}</span>
@@ -228,6 +265,7 @@ export function Operators() {
               </div>
               <ul className="mt-3 space-y-0.5 text-sm">{o.shifts.map((s: any) => <li key={s.id}><b className="inline-block w-24">{WEEKDAYS[s.weekday]}</b>{s.startTime}–{s.endTime}{s.breakStart && <span className="text-xs text-slate-500"> (pausa {s.breakStart}–{s.breakEnd})</span>}</li>)}</ul>
               <p className="mt-3 text-xs text-slate-600">{services?.filter((s) => o.serviceIds.includes(s.id)).map((s) => s.name).join(" · ")}</p>
+              <button className="btn-outline mt-3 min-h-11" disabled={changingId === o.id} onClick={() => void toggleActive(o)}>{o.active ? "Archivia operatore" : "Riattiva operatore"}</button>
             </div>
           ))}
         </div>
